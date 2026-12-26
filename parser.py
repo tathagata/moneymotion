@@ -41,11 +41,18 @@ def statement(raw, mapping):
             )
         if not rows or len(root.findall(".//CURDEF")) != 1:
             raise ValueError()
-        if root.findall(".//CCACCTFROM") or root.findall(".//INVACCTFROM"):
+        cards = root.findall(".//CCACCTFROM")
+        if root.findall(".//INVACCTFROM"):
             raise ValueError()
         bank = root.findall(".//BANKACCTFROM")
-        if len(bank) > 1:
+        if len(bank) + len(cards) > 1:
             raise ValueError()
+        if cards:
+            info.update(
+                kind="Credit Card",
+                institution=root.findtext(".//FI/FID") or root.findtext(".//FI/ORG"),
+                account_id=cards[0].findtext("ACCTID"),
+            )
         if bank:
             info.update(
                 institution=bank[0].findtext("BANKID"),
@@ -88,6 +95,9 @@ def statement(raw, mapping):
                 "opening",
                 "closing",
                 "status",
+                "limit",
+                "payment",
+                "due",
             )
         }
         if rows and details != info:
@@ -105,10 +115,23 @@ def describe(rows, info):
     info = {k: v.strip() for k, v in info.items() if v and v.strip()}
     if any(len(v) > 120 for v in info.values()):
         raise ValueError()
-    for k in ("opening", "closing"):
+    if "kind" in info:
+        kind = info["kind"].replace("_", " ").title()
+        if kind not in (
+            "Checking",
+            "Savings",
+            "Cash",
+            "Credit Card",
+            "Mortgage",
+            "Loan",
+            "Investment",
+        ):
+            raise ValueError()
+        info["kind"] = kind
+    for k in ("opening", "closing", "limit", "payment"):
         if k in info:
             info[k] = money(info[k])
-    for k in ("start", "end"):
+    for k in ("start", "end", "due"):
         if k in info:
             info[k] = date.fromisoformat(info[k]).isoformat()
     return dict(rows=rows, info=info)

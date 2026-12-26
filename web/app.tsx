@@ -23,7 +23,15 @@ import {
 } from "lucide-react";
 import "./app.css";
 type Row = [string, string, number, string, string, string, string?, string?];
+const cashKinds = ["Checking", "Savings", "Cash"];
+const debts = ["Credit Card", "Mortgage", "Loan"];
+const accountKinds = [...cashKinds, ...debts, "Investment"];
+type Mix = { cash: number; investments: number; debt: number };
+type EventEstimate = { name: string; source: string; amount: number };
 type Account = {
+  limit?: number;
+  payment?: number;
+  due?: string;
   id: string;
   name: string;
   source?: string;
@@ -56,6 +64,28 @@ type Month = {
 };
 type Result = { years: number[][]; hit: number | null; breach: number | null };
 type State = {
+  family: {
+    totals: (Mix & { net: number }) | null;
+    current: boolean;
+    owners: Record<string, Mix>;
+    base: [number, number, number, number, number, number[][]] | null;
+    expected: number | null;
+    cards: boolean;
+    credit: { limit: number | null; owed: number; day: string } | null;
+    links: {
+      day: string;
+      sender: string;
+      receiver: string;
+      currency: string;
+      amount: number;
+    }[];
+    recurring: (EventEstimate & {
+      next: string;
+      cadence: string;
+      cash: boolean;
+    })[];
+    estimates: (EventEstimate & { day: string })[];
+  };
   calendar: CalendarData;
   overview: Overview;
   credit?: { day: string; limit: number; owed: number };
@@ -94,7 +124,7 @@ type State = {
   plans: {
     id: string;
     asof: string;
-    base: number[];
+    base: (number | number[][])[];
     plan: { name: string };
     version: number;
     solution?: { purchase: number; required: number | null };
@@ -365,6 +395,31 @@ type Overview = {
   daysLeft: number;
 };
 function Credit({ s, call }: Props) {
+  if (s.family.cards)
+    return (
+      <section className="panel creditForm">
+        <h2>Imported credit cards</h2>
+        {s.accounts
+          .filter((a) => a.kind === "Credit Card" && !a.closed)
+          .map((a) => (
+            <Line
+              key={a.id}
+              name={a.name + " · " + a.owner}
+              value={
+                fmt(-a.balance, a.currency) +
+                " owed · " +
+                (a.limit == null
+                  ? "Limit unknown"
+                  : fmt(a.limit, a.currency) + " limit")
+              }
+            />
+          ))}
+        <p>
+          Update limits and payments in Statements. Imported cards replace the
+          manual estimate.
+        </p>
+      </section>
+    );
   const c = s.credit;
   return (
     <form
@@ -427,8 +482,13 @@ function CashStrip(p: Props) {
           </span>
           <b>{fmt(o.cash)}</b>
           <em>
-            {s.accounts.filter((a) => !a.closed).length} cash{" "}
-            {s.accounts.filter((a) => !a.closed).length === 1
+            {
+              s.accounts.filter((a) => !a.closed && cashKinds.includes(a.kind))
+                .length
+            }{" "}
+            cash{" "}
+            {s.accounts.filter((a) => !a.closed && cashKinds.includes(a.kind))
+              .length === 1
               ? "account"
               : "accounts"}{" "}
             · {s.calendar.covered ? "reconciled" : "partial"}
@@ -764,13 +824,14 @@ function Today(p: Props) {
   const { s, go } = p,
     d = s.decision,
     [open, toggle] = use(false);
-  const due = s.policy?.events
+  const due = [...(s.policy?.events || []), ...s.family.estimates]
     .filter((e) => e.amount < 0 && e.day > s.day && e.day <= d.until)
     .sort((a, b) => a.day.localeCompare(b.day))[0];
   const over = s.overview.flexible !== null && s.overview.flexible < 0;
+  const card = s.family.cards ? s.family.credit : s.credit;
   const creditExcess =
-    s.credit && s.credit.day === s.day
-      ? Math.max(0, s.credit.owed - s.credit.limit)
+    card && card.limit != null && card.day === s.day
+      ? Math.max(0, card.owed - card.limit)
       : 0;
   useEffect(() => {
     const sync = () => {
@@ -931,7 +992,7 @@ function Allocation({ s, go, index }: Props & { index: number }) {
                 "Previous month",
               ][index]
             }{" "}
-            · cash basis
+            · includes card charges
           </p>
           <div className="alloc">
             {m.shares.length > 0 && m.shares.every((v) => v >= 0) && (
@@ -994,6 +1055,15 @@ function Forecast({ s, go }: Props) {
         </button>
       </h2>
       <p>Next 30 days · before action</p>
+      {s.family.expected != null && s.family.estimates.length > 0 && (
+        <>
+          <Line name="Estimated ending cash" value={fmt(s.family.expected)} />
+          <p>
+            Includes expected income. The reserve chart below counts only
+            confirmed income and includes estimated cash outflows.
+          </p>
+        </>
+      )}
       <strong className="big">{fmt(s.cash)}</strong> available today
       {d.block ? (
         <p>{d.block}</p>
@@ -1143,16 +1213,131 @@ function Flow(p: Props) {
     </>
   );
 }
+function FamilyGraph({ s }: { s: State }) {
+  const f = s.family,
+    t = f.totals;
+  const account = (id: string) => s.accounts.find((a) => a.id === id);
+  return (
+    <>
+      <section className="panel">
+        <h2>
+          Family net worth{" "}
+          <span>{f.current ? "Reconciled" : "Partial balances"}</span>
+        </h2>
+        {!t ? (
+          <p>Update FX to combine balances.</p>
+        ) : (
+          <>
+            <strong className="big">{fmt(t.net)}</strong>
+            <p>Across tracked accounts · USD · {date(s.day)}</p>
+            <div className="fields">
+              {Object.entries(f.owners).map(([owner, b]) => (
+                <div key={owner}>
+                  <h3>
+                    {owner} · {fmt(b.cash + b.investments - b.debt)}
+                  </h3>
+                  {s.accounts
+                    .filter((a) => a.owner === owner && !a.closed)
+                    .map((a) => (
+                      <Line
+                        key={a.id}
+                        name={
+                          <span>
+                            {a.name}
+                            <em>
+                              {a.kind} · {a.through || "Pending"}
+                            </em>
+                          </span>
+                        }
+                        value={fmt(a.balance, a.currency)}
+                      />
+                    ))}
+                </div>
+              ))}
+            </div>
+            <Line name="Liquid cash" value={fmt(t.cash)} />
+            <Line name="Investments" value={fmt(t.investments)} />
+            <Line name="Debt outstanding" value={fmt(t.debt)} />
+            <p>
+              Shared balances count once. Only imported or manually created
+              accounts enter net worth. Manual credit estimates are excluded.
+            </p>
+          </>
+        )}
+        {f.links.length > 0 && (
+          <details>
+            <summary>Likely transfers · {f.links.length}</summary>
+            <p>Unique same-day matches in the last year · latest 50</p>
+            {f.links.map((x, i) => (
+              <Line
+                key={i}
+                name={
+                  x.day +
+                  " · " +
+                  account(x.sender)?.name +
+                  " → " +
+                  account(x.receiver)?.name
+                }
+                value={fmt(x.amount, x.currency)}
+              />
+            ))}
+          </details>
+        )}
+      </section>
+      <section className="panel">
+        <h2>Recurring income & expenses</h2>
+        {f.recurring.length === 0 && (
+          <p>
+            Import at least three similar payments from the same account to
+            detect a pattern.
+          </p>
+        )}
+        {f.recurring.map((r, i) => (
+          <Line
+            key={i}
+            name={
+              <span>
+                {r.name} · {r.cadence}
+                <em>
+                  {account(r.source)?.name} · next {r.next}
+                  {!r.cash ? " · noncash" : ""}
+                </em>
+              </span>
+            }
+            value={fmt(r.amount)}
+          />
+        ))}
+        <p>
+          Estimated from the last three amounts. Confirmed events take priority.
+          Noncash charges have no direct impact on the cash outlook.
+        </p>
+        {f.estimates.length > 0 && (
+          <>
+            <h3>Upcoming estimates & statement payments</h3>
+            {f.estimates.map((e, i) => (
+              <Line
+                key={i}
+                name={e.day + " · " + e.name}
+                value={fmt(e.amount)}
+              />
+            ))}
+          </>
+        )}
+      </section>
+    </>
+  );
+}
 function Wealth(p: Props) {
   const { s } = p;
   return (
     <>
+      <FamilyGraph s={s} />
       <div className="grid">
         <Forecast {...p} />
         <section className="panel">
           <h2>Liquid cash</h2>
           {s.accounts
-            .filter((a) => !a.closed)
+            .filter((a) => !a.closed && cashKinds.includes(a.kind))
             .map((a) => (
               <Line
                 key={a.id}
@@ -1220,7 +1405,7 @@ function Statements(p: Props) {
             aria-pressed={x.id === id}
             onClick={() => choose(x.id)}
           >
-            {x.name} · {x.currency} · {x.owner}
+            {x.name} · {x.kind} · {x.currency} · {x.owner}
             <em>
               {x.start} → Through {x.closed || x.through || "Pending"} ·{" "}
               {x.closed
@@ -1233,7 +1418,7 @@ function Statements(p: Props) {
         ))}
         <details open={!a}>
           <summary>
-            <Plus /> Add cash account
+            <Plus /> Add account
           </summary>
           <form
             onSubmit={async (e) => {
@@ -1259,7 +1444,7 @@ function Statements(p: Props) {
                 "Shared",
                 ...(s.demo ? ["Alex", "Sam"] : ["Owner", "Partner"]),
               ],
-              kind: ["Checking", "Savings", "Cash"],
+              kind: accountKinds,
             }).map(([k, v]) => (
               <label key={k}>
                 {k}
@@ -1366,6 +1551,9 @@ type Discovery = {
     owner?: string;
     kind?: string;
     status?: string;
+    limit?: number;
+    payment?: number;
+    due?: string;
   };
 };
 function InboxFiles({
@@ -1506,7 +1694,10 @@ function RouteStatement({
               <option value="new">Create a new account</option>
               {s.accounts
                 .filter(
-                  (x) => x.currency === currency && (!source || !x.source),
+                  (x) =>
+                    x.currency === currency &&
+                    (!data.info.kind || x.kind === data.info.kind) &&
+                    (!source || !x.source),
                 )
                 .map((x) => (
                   <option key={x.id} value={x.id}>
@@ -1545,7 +1736,7 @@ function Import({
       "Shared",
       ...(s.demo ? ["Alex", "Sam"] : ["Owner", "Partner"]),
     ],
-    kinds = ["Checking", "Savings", "Cash"];
+    kinds = accountKinds;
   const dates = data?.rows.map((r) => r[0]).sort() || [];
   const [name, rename] = use(info.account_name || info.institution || ""),
     [owner, setOwner] = use(owners.find((x) => x === info.owner) || "Shared"),
@@ -1564,6 +1755,33 @@ function Import({
     [warn, mark] = use<number[]>([]),
     [invalid, flag] = use<number[]>([]),
     [duplicates, accept] = use(false);
+  const type = a?.kind || kind;
+  const [limit, setLimit] = use(
+      String((info.limit ?? a?.limit ?? 0) / 100 || ""),
+    ),
+    [payment, setPayment] = use(
+      String((info.payment ?? (!data ? a?.payment : 0) ?? 0) / 100 || ""),
+    ),
+    [due, setDue] = use(info.due || (!data && a?.due) || "");
+  const options =
+    type === "Investment"
+      ? ["Transfer", "Market", "Other"]
+      : debts.includes(type)
+        ? [
+            "Transfer",
+            "Interest",
+            "Other",
+            ...(type === "Credit Card" ? ["Spend"] : []),
+          ]
+        : [
+            "Income",
+            "Spend",
+            "Interest",
+            "Invest",
+            "Principal",
+            "Transfer",
+            "Other",
+          ];
   const backfill = a && end < a.start;
   const args = {
     id: a?.id || "",
@@ -1573,6 +1791,12 @@ function Import({
     mapping,
     source: data?.source || "",
     new: { name, owner, kind, currency, opening: cents(opening) },
+    terms: debts.includes(type)
+      ? {
+          ...(type === "Credit Card" && limit ? { limit: cents(limit) } : {}),
+          ...(payment || due ? { payment: cents(payment), due } : {}),
+        }
+      : {},
     statementOpening: a ? info.opening : undefined,
     opened: (!a?.through || backfill) && opened,
     closed: !backfill && closed,
@@ -1624,11 +1848,44 @@ function Import({
           <Field title="Opening balance" v={opening} set={open} />
         </div>
       )}
+      {debts.includes(type) && (
+        <>
+          <p>
+            Enter negative balances for debt. Use Transfer on both sides of a
+            payment, positive here and negative in cash. Record interest
+            separately as negative.
+          </p>
+          {!backfill && (
+            <div className="fields">
+              {type === "Credit Card" && (
+                <Field
+                  title="Credit limit (optional)"
+                  v={limit}
+                  set={setLimit}
+                />
+              )}
+              <Field
+                title="Next payment (optional)"
+                v={payment}
+                set={setPayment}
+              />
+              <Field title="Payment due" v={due} set={setDue} type="date" />
+            </div>
+          )}
+        </>
+      )}
+      {type === "Investment" && (
+        <p>
+          Use total market value for balances, Transfer for deposits and
+          withdrawals, and Market for valuation changes. Record the matching
+          cash transfer.
+        </p>
+      )}
       {a && (
         <p>
           {backfill
             ? "Must close at " + fmt(a.opening, currency)
-            : "Starting cash " + fmt(a.balance, currency)}
+            : "Starting balance " + fmt(a.balance, currency)}
         </p>
       )}
       {a && info.owner && info.owner !== a.owner && (
@@ -1708,22 +1965,13 @@ function Import({
               </span>
               <select
                 aria-label={"Category " + n}
-                value={r[3]}
+                value={options.includes(r[3]) ? r[3] : "Review"}
                 onChange={(e) => {
                   r[3] = e.target.value;
                   edit([...rows]);
                 }}
               >
-                {[
-                  "Review",
-                  "Income",
-                  "Spend",
-                  "Interest",
-                  "Invest",
-                  "Principal",
-                  "Transfer",
-                  "Other",
-                ].map((x) => (
+                {["Review", ...options].map((x) => (
                   <option key={x}>{x}</option>
                 ))}
               </select>
@@ -2046,7 +2294,7 @@ function Lab({ s, call, go }: Props) {
     };
   }, [encoded, s.rev]);
   const monthly =
-    (s.months[0]?.amounts[4] || 0) +
+    (s.family.base?.[2] || 0) +
     effect -
     plan.extra +
     draft.changes.reduce((sum, e) => sum + (e.start === 1 ? e.amount : 0), 0);
@@ -2191,9 +2439,9 @@ function Lab({ s, call, go }: Props) {
               Assumptions & additional changes <ChevronRight />
             </summary>
             <p>
-              Repeats this month’s cash residual and investment contributions.
-              Starts with current cash and zero modeled investments. Positive
-              changes add cash. Negative changes spend it.
+              Starts with tracked cash, investments and debt. Repeats this
+              month’s contributions and residual adjusted for detected patterns.
+              Positive changes add cash. Negative changes spend it.
             </p>
             <div className="fields">
               {(
@@ -2295,12 +2543,7 @@ function Lab({ s, call, go }: Props) {
         {s.plans.map((x) => (
           <section key={x.id} className="panel">
             <h2>{x.plan.name}</h2>
-            {(x.version !== s.version ||
-              s.decision.block ||
-              x.asof !== s.day ||
-              x.base[0] !== s.cash ||
-              x.base[2] !== s.months[0]?.amounts[4] ||
-              x.base[3] !== s.months[0]?.amounts[2]) && (
+            {(x.live || s.decision.block) && (
               <div>
                 {x.live ? (
                   <>

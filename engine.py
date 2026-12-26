@@ -3,8 +3,6 @@ from datetime import date, timedelta
 from decimal import ROUND_HALF_UP
 from decimal import Decimal as D
 
-KINDS = ["Income", "Spend", "Invest", "Principal", "Interest", "Transfer", "Other"]
-
 
 def check(ok, msg="Check your inputs"):
     if not ok:
@@ -82,17 +80,31 @@ def decide(state, month, cash):
     )
 
 
+def debt_schedule(base):
+    """Return outstanding debt and cash released after each individual payoff."""
+    debt, loans = base[4:] or (0, [])
+    for month in range(240):
+        released = 0
+        for balance, principal, interest in loans:
+            left = max(0, balance - month * principal)
+            paid = min(left, principal)
+            debt -= paid
+            released += principal - paid + (interest if not left else 0)
+        yield debt, released
+
+
 def project(base, plan, shock=None):
-    cash, assets, monthly, contribution = base
+    cash, assets, monthly, contribution = base[:4]
     rate = (D(plan["rate"]) - plan["fees"]) * (100 - plan["tax"]) / 120000
     inflation = 1 + D(plan["inflation"]) / 120000
     out = []
     breach = None
     hit = None
-    for m in range(1, 241):
+    for m, (debt, released) in enumerate(debt_schedule(base), 1):
         change = sum(
             e["amount"] for e in plan["changes"] if e["start"] <= m <= e["end"]
         )
+        cash += released
         cash += monthly + change - plan["extra"]
         assets = (
             rounded(assets * (1 + rate + (shock[m - 1] if shock else 0)))
@@ -104,7 +116,9 @@ def project(base, plan, shock=None):
         if assets >= plan["goal"] and hit is None:
             hit = m
         if m in [12, 60, 120, 240]:
-            out.append([cash + assets, rounded((cash + assets) / inflation**m)])
+            out.append(
+                [cash + assets - debt, rounded((cash + assets - debt) / inflation**m)]
+            )
     return dict(years=out, breach=breach, hit=hit)
 
 
@@ -125,10 +139,11 @@ def simulate(base, plan):
 
 def solve(base, plan):
     """Largest immediate purchase and smallest feasible level monthly top-up by month 240."""
-    cash, assets, monthly, contribution = base
+    cash, assets, monthly, contribution = base[:4]
     available = cash - plan["floor"]
     cap = None
-    for m in range(1, 241):
+    for m, (debt, released) in enumerate(debt_schedule(base), 1):
+        cash += released
         cash += monthly + sum(
             e["amount"] for e in plan["changes"] if e["start"] <= m <= e["end"]
         )

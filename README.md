@@ -39,8 +39,28 @@ The columns after id are optional. Repeat identical metadata on every row. OFX b
 
 - Use opened only for an actual opening on the first covered day. Otherwise an uncovered part of the current month pauses guidance. To extend history backwards, import the immediately preceding statement. Its closing balance must match the existing opening. Current cash stays unchanged.
 - Use closed for a final statement ending at zero. Record both sides of internal transfers. A missing statement or a zero balance alone never closes an account. Closed accounts remain in the timeline and historical reports. Undo the latest import for that account first to correct a mistake.
-- Today recomputes household cash and the 30-day outlook after confirmation. What-if recalculates deterministic comparisons from current cash and month-to-date flows while retaining original simulations and solver results. Future bills, assumptions and targets remain user-managed. The model does not infer recurring events or learn from spending history.
-- Scope is USD and INR checking, savings and cash. Member labels group accounts within one shared household. Credit cards, loans, security holdings, automatic bank sync and unattended folder monitoring are outside this import workflow.
+- Today recomputes household cash and the 30-day outlook after confirmation. What-if recalculates deterministic comparisons from current cash and month-to-date flows while retaining original simulations and solver results. Future bills, assumptions and targets remain user-managed. Wealth shows detected patterns and statement payments.
+- Accounts support USD and INR. Wealth groups each account under its owner and counts shared accounts once. Balances come from reviewed statements. There is no automatic bank sync, live market pricing or folder monitoring.
+
+## Debt, investments and recurring payments
+
+Use one file per account and statement. CSV and text PDF support all seven account kinds. XML OFX/QFX supports bank and card STMTTRN records. For a card, use CCACCTFROM with FI/FID or FI/ORG and ACCTID for repeat matching. Convert loan and investment exports to the CSV contract below. The optional limit, payment and due fields are repeated on every row. Amounts use the statement currency. Use positive limits and next payments, with the due date after the statement end.
+
+    date,description,amount,category,currency,id,institution,account_id,account_name,owner,kind,start,end,opening,closing,limit,payment,due
+    2026-06-08,Books,-50,Spend,USD,b1,ExampleBank,CARD001,Travel,Sam,Credit Card,2026-06-01,2026-06-18,-100,-150,1000,25,2026-06-26
+
+| Account kind | Balance and movements |
+| --- | --- |
+| Checking, Savings, Cash | Use signed cash. For payments to another tracked account, record a negative Transfer and a positive Transfer on the receiving side. |
+| Credit Card | Use negative debt. Purchases are negative Spend, refunds positive Spend. Imported cards replace the manual credit snapshot. Limits do not increase cash. |
+| Mortgage, Loan | Use negative principal owed. A $300 payment with $60 interest has a +300 Transfer and a −60 Interest on the loan, with a −300 Transfer in cash. Principal reduction is $240. |
+| Investment | Use total account market value. Record deposits and withdrawals as Transfer and price changes as Market. Example with a $1,000 opening, +200 Transfer and −30 Market gives a $1,170 close. Securities, units, cost basis and tax lots are outside this model. |
+
+Wealth shows tracked net worth, owner balances and up to 50 likely transfers. A link needs exactly one opposite pair of equal size on the same day in the same currency. Ambiguous pairs remain unlinked. Review missing counterparts in Cash flow. Manual credit estimates and untracked property values are excluded from net worth.
+
+Patterns use up to 120 days of unreversed history per account, normalized description and category. The latest three occurrences must have consistent weekly, biweekly or monthly spacing and amounts within 20% of their median. Overdue patterns expire. Estimates are provisional and can miss changes or match coincidences. Statement payment dates override inferred transfer payments. Update them on each statement. A confirmed event replaces one estimate of the same sign with a matching name within three days or the same amount on the same day.
+
+The reserve includes estimated cash outflows and confirmed income. Estimated ending cash also includes predicted income. Card purchases and interest appear in spending without a second cash charge. What-if starts with tracked cash, investments and debt, adjusts current-month flows for recurring patterns and repeats contributions. Each loan repeats its observed monthly principal and interest until paid off. Card debt stays constant in this simplified long-term model. It does not infer contractual amortization, APR changes or returns. Scenarios depend on the selected assumptions. Review missing payments and other obligations in Joint review. Incomplete coverage or stale rates pause guidance.
 
 ## Import contract
 

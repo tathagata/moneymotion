@@ -162,8 +162,7 @@ def validate(policy, day):
 
 
 def forecast_base(d):
-    _, _, invest, _, residual = d["months"][0]["amounts"]
-    return [d["cash"], 0, residual, invest]
+    return d["family"]["base"]
 
 
 def projection(base, plan):
@@ -220,7 +219,7 @@ def calculate(s, run, plan, preview=False):
         plan=plan,
         base=base,
         asof=s["day"],
-        engine=1,
+        engine=2,
         seed=42,
         **projection(base, plan),
         simulation=simulate(base, plan),
@@ -418,6 +417,12 @@ def execute(p, cookie, csrf):
                             not match or match["currency"] == currency,
                             "Currency differs from the linked account",
                         )
+                        check(
+                            not match
+                            or not info.get("kind")
+                            or match["kind"] == info["kind"],
+                            "Account type differs from the linked account",
+                        )
                         return dict(
                             rows=rows,
                             info=info,
@@ -485,6 +490,7 @@ def execute(p, cookie, csrf):
                 p["duplicates"],
                 p["mapping"],
                 created=created,
+                terms=p.get("terms"),
                 source=p.get("source", ""),
                 opened=p.get("opened", False),
                 closed=p.get("closed", False),

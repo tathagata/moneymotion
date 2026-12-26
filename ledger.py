@@ -7,7 +7,8 @@ from datetime import date, timedelta
 from decimal import Decimal
 from pathlib import Path
 
-from engine import KINDS, allocation, check, decide, period, rounded
+import family
+from engine import allocation, check, decide, period, rounded
 from parser import parse
 
 ROOT = Path(__file__).parent
@@ -65,7 +66,15 @@ def account(s, name, currency, opening, start, owner="Shared", kind="Checking"):
         and abs(opening) < 10**12
         and sum(not x.get("closed") for x in s["accounts"]) < 100
         and owner in ["Shared", "Alex", "Sam", "Owner", "Partner"]
-        and kind in ["Checking", "Savings", "Cash"]
+        and kind in family.TYPES
+    )
+    check(
+        kind not in family.DEBT or opening <= 0,
+        "Enter balances owed as negative numbers",
+    )
+    check(
+        kind != family.INVESTMENT or opening >= 0,
+        "Investment value must be nonnegative",
     )
     check(str(date.fromisoformat(start)) == start <= s["day"])
     a = dict(
@@ -120,7 +129,11 @@ def inspect(run, a, rows, start, end, closing, accept=False):
             and isinstance(i, str)
             and len(i) <= 120
         )
-        if k not in KINDS or c != a["currency"] or (i and (i in prior or i in seen)):
+        if (
+            k not in family.categories(a["kind"])
+            or c != a["currency"]
+            or (i and (i in prior or i in seen))
+        ):
             invalid.append(n)
         if (d, m, v) in matches:
             warning.append(n)
@@ -170,6 +183,7 @@ def confirm(
     closed=False,
     source="",
     created=False,
+    terms=None,
 ):
     check(end <= s["day"])
     backfill = end < a["start"]
@@ -193,6 +207,14 @@ def confirm(
     check(not report["warning"] or duplicates, "Confirm possible duplicates")
     batch = uid()
     previous = dict(a)
+    edge = closing - sum(row[2] for row in rows) if backfill else closing
+    check(a["kind"] not in family.DEBT or edge <= 0, "Enter debt as a negative balance")
+    check(
+        a["kind"] != family.INVESTMENT or edge >= 0,
+        "Investment value must be nonnegative",
+    )
+    if not backfill:
+        family.update_terms(a, {} if terms is None else terms, end)
     if rows:
         run("select 1").executemany(
             (
@@ -409,7 +431,11 @@ def snapshot(s, decision, cash, cal):
     limit = policy.get("budget")
     credit = s.get("credit")
     current = credit and credit["day"] == s["day"]
-    available = max(0, credit["limit"] - credit["owed"]) if current else None
+    available = (
+        max(0, credit["limit"] - credit["owed"])
+        if current and credit["limit"] is not None
+        else None
+    )
     spent = sum(cal["days"]) if cal["covered"] else None
     bills = sum(
         -e["amount"]
@@ -422,7 +448,7 @@ def snapshot(s, decision, cash, cal):
     return dict(
         asOf=s["day"],
         currency="USD",
-        cash=cash if any(not a.get("closed") for a in s["accounts"]) else None,
+        cash=cash,
         free=free,
         availableCredit=available,
         owed=credit["owed"] if current else None,
@@ -444,30 +470,98 @@ def dashboard(run, s):
 
     active = [a for a in s["accounts"] if not a.get("closed")]
     missing = any(a["currency"] == "INR" for a in active) and s["fxDate"] != s["day"]
-    cash = sum(usd(a["balance"], a["currency"]) for a in active)
+    graph = family.balances(s, usd, missing)
+    cash = (graph["totals"] or {}).get("cash", 0)
+    liquid = any(a["kind"] in family.CASH for a in active)
+    sources = {a["id"]: a["kind"] for a in s["accounts"]}
+    recurring, estimates, adjustment = (
+        family.predict(run, s, usd) if not missing else ([], [], 0)
+    )
+    graph.update(links=family.links(run, s), recurring=recurring, estimates=estimates)
+    policy = s.get("policy")
+    state = dict(s)
+    if graph["cards"]:
+        state["credit"] = graph["credit"]
+    if policy:
+        state["policy"] = dict(
+            policy, events=policy["events"] + [e for e in estimates if e["amount"] < 0]
+        )
+    loans = []
     months = []
     for begin, end in [(0, None), (2, None), (11, None), (12, 11), (1, 0)]:
         values = {}
         unavailable = False
-        for k, c, v in run(
-            "select kind,currency,sum(cash) from journal where day>=? and day<? group by kind,currency",
+        loan_delta = {}
+        loan_interest = {}
+        grouped = {}
+        for source, k, c, v in run(
+            "select source,kind,currency,sum(cash) from journal where day>=? and day<? group by source,kind,currency",
             period(s["day"], begin),
             period(s["day"], end) if end is not None else "9999-12-31",
         ):
             if c == "INR" and v and s["fxDate"] != s["day"]:
                 unavailable = True
+            kind = sources.get(source)
+            if not v or not kind:
+                continue
+            if kind == family.INVESTMENT and k == "Transfer":
+                values["Invest"] = values.get("Invest", 0) - usd(v, c)
+            if kind in ("Mortgage", "Loan") and k in ("Transfer", "Interest"):
+                loan_delta[source] = loan_delta.get(source, 0) + usd(v, c)
+                if k == "Interest":
+                    loan_interest[source] = max(0, -usd(v, c))
+            # Aggregate by currency before conversion, as the calendar does.
+            grouped[k, c] = grouped.get((k, c), 0) + v
+        for (k, c), v in grouped.items():
             values[k] = values.get(k, 0) + usd(v, c)
+        principal = sum(max(0, v) for v in loan_delta.values())
+        values["Principal"] = values.get("Principal", 0) - principal
+        if begin == 0:
+            for a in s["accounts"]:
+                monthly = loan_delta.get(a["id"], 0)
+                if monthly > 0:
+                    loans.append(
+                        [
+                            -usd(a["balance"], a["currency"]),
+                            monthly,
+                            loan_interest.get(a["id"], 0),
+                        ]
+                    )
         months.append(None if unavailable else allocation(values))
     cal = calendar(run, s, s["day"][:7])
     decision = (
-        decide(s, months[0], cash) if months[0] else dict(block="Update the INR rate")
+        decide(state, months[0], cash)
+        if months[0]
+        else dict(block="Update the INR rate")
     )
+    if not liquid:
+        decision = dict(block="Add a cash account")
     if not cal["covered"] and "block" not in decision:
         decision = dict(block="Reconcile full month")
+    available = None if missing or not liquid else cash
+    graph["base"] = None
+    graph["expected"] = None
+    if "block" not in decision:
+        _, _, invest, _, residual = months[0]["amounts"]
+        totals = graph["totals"]
+        graph["base"] = [
+            cash,
+            totals["investments"],
+            residual + adjustment,
+            invest,
+            totals["debt"],
+            loans,
+        ]
+        graph["expected"] = decision["points"][-1][1] + sum(
+            e["amount"]
+            for e in estimates
+            if e["amount"] > 0 and e["day"] <= decision["until"]
+        )
     return dict(
+        family=graph,
         calendar=cal,
-        overview=snapshot(s, decision, None if missing else cash, cal),
-        cash=None if missing or not active else cash,
+        overview=snapshot(state, decision, available, cal),
+        cash=available,
         months=[] if missing else months,
         decision=decision,
     )

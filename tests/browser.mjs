@@ -143,6 +143,51 @@ try {
   await click("What-if");
   await see("Updated with current family balances");
   await click("Statements");
+  const upload = async (name, rows) => {
+    await p.locator("input[type=file]").setInputFiles({
+      name: name + ".csv",
+      mimeType: "text/csv",
+      buffer: Buffer.from(
+        "date,description,amount,category,currency,id,institution,account_id,account_name,owner,kind,start,end,opening,closing,limit,payment,due\n" +
+          rows,
+      ),
+    });
+    await click("Review entries");
+    await click("Confirm statement");
+    await p.locator("input[type=file]").waitFor({ state: "attached" });
+  };
+  await upload(
+    "card",
+    "2026-06-08,Movies,-50,Spend,USD,m1,Bank,345678,Travel,Sam,Credit Card,2026-06-01,2026-06-18,-100,-150,1000,25,2026-06-26",
+  );
+  await upload(
+    "fund",
+    "2026-06-08,Revaluation,80,Market,USD,m2,Bank,456789,Index fund,Alex,Investment,2026-06-01,2026-06-18,1000,1080,,,",
+  );
+  await upload(
+    "subscriptions",
+    ["01", "08", "15"]
+      .map(
+        (d) =>
+          "2026-06-" +
+          d +
+          ",Music,-10,Spend,USD,s" +
+          d +
+          ",Bank,987650,Wallet,Sam,Cash,2026-06-01,2026-06-18,100,70,,,",
+      )
+      .join("\n"),
+  );
+  await click("Today");
+  await see("$850");
+  await click("Wealth");
+  await see("$13,600");
+  await p
+    .getByText(/Music · weekly/)
+    .first()
+    .waitFor();
+  await see("2026-06-26 · Travel");
+  assert(await p.evaluate(() => document.documentElement.scrollWidth <= 375));
+  await click("Statements");
   await click("Mark stale");
   await p.getByText(/Through .*Reconcile$/).waitFor();
   await click("Today");
