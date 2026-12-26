@@ -1,0 +1,2381 @@
+import { useState as use, useEffect, ReactNode } from "react";
+import { createRoot } from "react-dom/client";
+import {
+  CreditCard,
+  House,
+  ChartPie,
+  Wallet,
+  Inbox,
+  SlidersHorizontal,
+  Users,
+  EyeOff,
+  Eye,
+  ChevronRight,
+  ArrowRight,
+  CalendarDays,
+  LogOut,
+  Upload,
+  Plus,
+  ArrowDownLeft,
+  ArrowUpRight,
+  ShieldCheck,
+  X,
+} from "lucide-react";
+import "./app.css";
+type Row = [string, string, number, string, string, string, string?, string?];
+type Account = {
+  id: string;
+  name: string;
+  source?: string;
+  closed?: string;
+  opened?: boolean;
+  through: string;
+  start: string;
+  balance: number;
+  opening: number;
+  currency: string;
+  kind: string;
+  owner: string;
+  stale: boolean;
+  mapping: Record<string, string>;
+};
+type Policy = {
+  budget?: number;
+  asof: string;
+  floor: number;
+  held: number;
+  room: number;
+  target: number;
+  events: { name: string; day: string; amount: number }[];
+};
+type Month = {
+  amounts: number[];
+  shares: number[];
+  other: number;
+  transfers: number;
+};
+type Result = { years: number[][]; hit: number | null; breach: number | null };
+type State = {
+  calendar: CalendarData;
+  overview: Overview;
+  credit?: { day: string; limit: number; owed: number };
+  rev: number;
+  csrf: string;
+  user: string;
+  demo: boolean;
+  day: string;
+  accounts: Account[];
+  cash: number | null;
+  months: Month[];
+  policy: Policy;
+  version: number;
+  decision: {
+    block?: string;
+    action: number;
+    gap: number;
+    points: [string, number][];
+    free: number;
+    low: number;
+    constraint: string;
+    until: string;
+  };
+  proposal?: { policy: Policy; votes: Record<string, string> };
+  notes: { user: string; day: string; text: string; policy?: Policy }[];
+  review: Record<string, { day: string; batches: number }>;
+  batches: {
+    id: string;
+    source: string;
+    start: string;
+    end: string;
+    count: number;
+    accountName?: string;
+    undone: boolean;
+  }[];
+  plans: {
+    id: string;
+    asof: string;
+    base: number[];
+    plan: { name: string };
+    version: number;
+    solution?: { purchase: number; required: number | null };
+    live?: { baseline: Result; result: Result };
+    baseline: Result;
+    result: Result;
+    simulation: { bands: number[]; success: number };
+  }[];
+  mfa: boolean;
+};
+type Call = (op: string, data?: object) => Promise<any>;
+type Props = { s: State; call: Call; go: (i: number) => void };
+const nav = [
+  "Today",
+  "Cash flow",
+  "Wealth",
+  "Statements",
+  "What-if",
+  "Joint review",
+];
+const icons = [House, ChartPie, Wallet, Inbox, SlidersHorizontal, Users];
+const labels = ["Spending", "Investing", "Debt principal", "Cash left"];
+const colors = ["#167e70", "#e6aa48", "#8f83ce", "#85cbbc"];
+const fmt = (v: number | null, c = "USD") =>
+  v == null
+    ? "Unknown"
+    : (v / 100).toLocaleString("en-US", {
+        style: "currency",
+        currency: c,
+        minimumFractionDigits: v % 100 ? 2 : 0,
+      });
+const date = (d: string) =>
+  new Date(d + "T12:00").toLocaleDateString("en-US", {
+    month: "short",
+    day: "numeric",
+    year: "numeric",
+  });
+const cents = (v: string) => Math.round(Number(v) * 100);
+function save(text: string) {
+  let a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([text], { type: "text/csv" }));
+  a.download = "ledger.csv";
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 500);
+}
+function Logo() {
+  return (
+    <h2 className="logo">
+      <svg viewBox="0 0 36 36" width="35">
+        <rect width="36" height="36" rx="11" fill="#0e7968" />
+        <path
+          d="M7 24L13 12L19 24L25 12L29 21"
+          stroke="#fff"
+          strokeWidth="3.5"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          fill="none"
+        />
+      </svg>
+      MoneyMotion
+    </h2>
+  );
+}
+function App() {
+  const [s, set] = use<State>(),
+    [page, go] = use(0),
+    [mask, hide] = use(false),
+    [error, fail] = use(""),
+    [login, auth] = use(false),
+    [busy, wait] = use(false);
+  async function call(op: string, data: object = {}): Promise<any> {
+    if (op !== "model") wait(true);
+    fail("");
+    try {
+      const r = await fetch("/api", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-CSRF": s?.csrf || "",
+        },
+        body: JSON.stringify({ op, rev: s?.rev, ...data }),
+      });
+      const j = await r.json();
+      if (r.status === 401) {
+        set(undefined);
+        if (j.demo) return call("login", { user: "Alex" });
+        auth(true);
+        return;
+      }
+      if (!r.ok) throw Error(j.error || "Unable to load");
+      if (op === "state") {
+        set(j);
+        auth(false);
+      } else if (op === "logout" || op === "mfa") {
+        location.reload();
+      } else if (
+        ![
+          "model",
+          "discover",
+          "inspect",
+          "preview",
+          "calendar",
+          "spendDay",
+          "entries",
+          "sample",
+          "secret",
+        ].includes(op)
+      )
+        await call("state");
+      return j;
+    } catch (e) {
+      fail(String(e));
+      return null;
+    } finally {
+      if (op !== "model") wait(false);
+    }
+  }
+  useEffect(() => {
+    call("state");
+  }, []);
+  const alert = error && (
+    <div role="alert">
+      {error}
+      <button onClick={() => fail("")}>
+        <X size={16} />
+      </button>
+    </div>
+  );
+  if (!s)
+    return (
+      <main>
+        <Logo />
+        {alert}
+        {login ? (
+          <form
+            className="panel narrow"
+            onSubmit={(e) => {
+              e.preventDefault();
+              call("login", Object.fromEntries(new FormData(e.currentTarget)));
+            }}
+          >
+            <h1>Private household</h1>
+            <select name="user" aria-label="Member">
+              <option>Owner</option>
+              <option>Partner</option>
+            </select>
+            {["password", "code", "token"].map((k, i) => (
+              <label key={k}>
+                {
+                  [
+                    "Password · minimum 14 characters",
+                    "Authenticator code if enrolled",
+                    "Activation code on first use",
+                  ][i]
+                }
+                <input name={k} type="password" required={!i} />
+              </label>
+            ))}
+            <button className="primary">Sign in</button>
+          </form>
+        ) : (
+          "Loading household…"
+        )}
+      </main>
+    );
+  const props = {
+      s,
+      go: (i: number) => {
+        go(i);
+        scrollTo(0, 0);
+      },
+      call,
+    },
+    View = [Today, Flow, Wealth, Statements, Lab, Review][page];
+  return (
+    <>
+      <aside>
+        <Logo />
+        <small className="section">Workspace</small>
+        <nav>
+          {nav.map((x, i) => {
+            let Icon = icons[i];
+            return (
+              <button
+                key={x}
+                aria-current={page === i ? "page" : undefined}
+                onClick={() => {
+                  go(i);
+                  fail("");
+                  scrollTo(0, 0);
+                }}
+              >
+                <Icon size={19} />
+                {x}
+              </button>
+            );
+          })}
+        </nav>
+        <footer>
+          <ShieldCheck size={17} /> Local workspace
+        </footer>
+      </aside>
+      <main>
+        <header>
+          <div>
+            <h1>{page === 0 ? "Family overview" : nav[page]}</h1>
+            <span className="muted">
+              <CalendarDays size={15} /> {date(s.day)}
+            </span>
+          </div>
+          <div className="tools">
+            {s.demo && (
+              <span
+                title="Synthetic only. Never import personal data."
+                className="badge"
+              >
+                Demo
+              </span>
+            )}
+            <button
+              title={mask ? "Show finances" : "Hide finances"}
+              onClick={() => hide(!mask)}
+            >
+              {mask ? <Eye /> : <EyeOff />}
+            </button>
+            {s.demo ? (
+              <button
+                className="avatar"
+                title="Switch demo partner"
+                onClick={() =>
+                  call("login", { user: s.user === "Alex" ? "Sam" : "Alex" })
+                }
+              >
+                {s.user}
+              </button>
+            ) : (
+              <button title="Sign out" onClick={() => call("logout")}>
+                <LogOut />
+              </button>
+            )}
+          </div>
+        </header>
+        {alert}
+        {busy && <progress />}
+        {mask ? (
+          <section className="panel">Finances hidden</section>
+        ) : (
+          <View {...props} />
+        )}
+      </main>
+    </>
+  );
+}
+type CalendarData = { month: string; days: number[] | null; covered: boolean };
+type Overview = {
+  asOf: string;
+  currency: string;
+  cash: number | null;
+  free: number | null;
+  availableCredit: number | null;
+  owed: number | null;
+  budget: number | null;
+  spent: number | null;
+  remaining: number | null;
+  bills: number | null;
+  flexible: number | null;
+  discretionary: number | null;
+  daysLeft: number;
+};
+function Credit({ s, call }: Props) {
+  const c = s.credit;
+  return (
+    <form
+      className="panel creditForm"
+      onSubmit={async (e) => {
+        e.preventDefault();
+        const data = new FormData(e.currentTarget);
+        await call("credit", {
+          limit: cents(String(data.get("limit"))),
+          owed: cents(String(data.get("owed"))),
+        });
+      }}
+    >
+      <h2>Revolving credit</h2>
+      <p>
+        Enter combined card and credit line balances in USD. Borrowing capacity
+        never increases spendable cash. Include minimum payments in Joint
+        review.
+      </p>
+      <div className="fields">
+        {["limit", "owed"].map((k, i) => (
+          <label key={k}>
+            {i ? "Outstanding debt" : "Combined limit"}
+            <input
+              name={k}
+              type="number"
+              step=".01"
+              min="0"
+              required
+              defaultValue={c ? (i ? c.owed : c.limit) / 100 : ""}
+            />
+          </label>
+        ))}
+      </div>
+      <button className="primary">Update credit</button>{" "}
+      {c && (
+        <span>
+          As of {date(c.day)} ·{" "}
+          {c.owed > c.limit
+            ? fmt(c.owed - c.limit) + " over limit"
+            : c.limit
+              ? Math.round((100 * c.owed) / c.limit) + "% used"
+              : "No credit line"}
+        </span>
+      )}
+    </form>
+  );
+}
+function CashStrip(p: Props) {
+  const { s, go } = p,
+    o = s.overview,
+    [credit, show] = use(false);
+  return (
+    <>
+      <section className="strip">
+        <button onClick={() => go(2)}>
+          <span>
+            <Wallet />
+            Cash on hand
+          </span>
+          <b>{fmt(o.cash)}</b>
+          <em>
+            {s.accounts.filter((a) => !a.closed).length} cash{" "}
+            {s.accounts.filter((a) => !a.closed).length === 1
+              ? "account"
+              : "accounts"}{" "}
+            · {s.calendar.covered ? "reconciled" : "partial"}
+          </em>
+        </button>
+        <button onClick={() => show(!credit)} aria-expanded={credit}>
+          <span>
+            <CreditCard />
+            Available credit <ChevronRight />
+          </span>
+          <b>
+            {o.availableCredit === null ? "Add limit" : fmt(o.availableCredit)}
+          </b>
+          <em>
+            {o.owed === null ? "Update debt balance" : fmt(o.owed) + " owed"}
+          </em>
+        </button>
+        <button className="liquid" onClick={() => go(5)}>
+          <span>
+            <ShieldCheck />
+            {o.free !== null && o.free < 0
+              ? "Reserve shortfall"
+              : "Available cash"}
+          </span>
+          <b>{o.free === null ? "Review" : fmt(Math.abs(o.free))}</b>
+          <em>After bills & reserve · 30 days</em>
+        </button>
+      </section>
+      {credit && <Credit {...p} />}
+    </>
+  );
+}
+const monthLabel = (m: string) =>
+  new Date(m + "-01T12:00").toLocaleDateString("en-US", {
+    month: "long",
+    year: "numeric",
+  });
+function Heat({ s, call }: Props) {
+  const [cal, set] = use(s.calendar),
+    [selected, pick] = use(0),
+    [rows, load] = use<[string, number, string][]>([]),
+    [pending, wait] = use(false);
+  const { days, month } = cal;
+  const first = new Date(month + "-01T12:00"),
+    offset = (first.getDay() + 6) % 7;
+  const last =
+    month === s.day.slice(0, 7) ? Number(s.day.slice(-2)) : days?.length || 0;
+  const max = Math.max(1, ...(days || [])),
+    peak = (days || []).indexOf(max) + 1;
+  async function shift(n: number) {
+    const d = new Date(first);
+    d.setDate(1);
+    d.setMonth(d.getMonth() + n);
+    wait(true);
+    const next = await call("calendar", {
+      month: d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0"),
+    });
+    wait(false);
+    if (next) {
+      set(next);
+      pick(0);
+      load([]);
+    }
+  }
+  async function inspect(i: number) {
+    pick(i);
+    load([]);
+    wait(true);
+    const r = await call("spendDay", {
+      day: month + "-" + String(i).padStart(2, "0"),
+    });
+    load(r?.rows || []);
+    wait(false);
+  }
+  return (
+    <section className="panel heat">
+      <h2>
+        Daily spending{" "}
+        <span className="arrows">
+          <button
+            aria-label="Previous month"
+            disabled={pending}
+            onClick={() => shift(-1)}
+          >
+            ‹
+          </button>
+          <span>{monthLabel(month)}</span>
+          <button
+            aria-label="Next month"
+            disabled={pending || month === s.day.slice(0, 7)}
+            onClick={() => shift(1)}
+          >
+            ›
+          </button>
+        </span>
+      </h2>
+      {days ? (
+        <>
+          <div className="week">
+            {["M", "T", "W", "T", "F", "S", "S"].map((d, i) => (
+              <span key={i}>{d}</span>
+            ))}
+          </div>
+          <div className="tiles">
+            {Array.from({ length: offset }, (_, i) => (
+              <i key={"gap" + i} />
+            ))}
+            {days.map((v, i) => {
+              let n = i + 1,
+                level =
+                  n > last
+                    ? "future"
+                    : v < 0
+                      ? "refund"
+                      : v === 0
+                        ? cal.covered
+                          ? "zero"
+                          : "future"
+                        : v >= max * 0.5
+                          ? "l5"
+                          : v >= max * 0.15
+                            ? "l4"
+                            : v >= max * 0.04
+                              ? "l3"
+                              : v >= max * 0.02
+                                ? "l2"
+                                : "l1";
+              return (
+                <button
+                  aria-label={
+                    monthLabel(month) +
+                    " day " +
+                    n +
+                    " " +
+                    (n > last ? "future" : fmt(v))
+                  }
+                  key={n}
+                  className={level}
+                  aria-pressed={selected === n}
+                  disabled={pending || n > last}
+                  onClick={() => inspect(n)}
+                >
+                  <b>{n}</b>
+                  <span>{n > last || !v ? "" : fmt(v)}</span>
+                </button>
+              );
+            })}
+          </div>
+          <div className="scale">
+            <span>{cal.covered ? "Net of refunds" : "Partial coverage"}</span>
+            Less{" "}
+            {["zero", "l1", "l2", "l3", "l4", "l5"].map((x) => (
+              <i key={x} className={x} />
+            ))}{" "}
+            More
+          </div>
+          {selected ? (
+            <div className="dayDetail">
+              <Line
+                name={
+                  monthLabel(month).split(" ")[0] +
+                  " " +
+                  selected +
+                  " · recorded"
+                }
+                value={fmt(days[selected - 1])}
+              />
+              {!pending && !rows.length && <p>No recorded expenses</p>}
+              {rows.map(([m, v, c], i) => (
+                <Line key={i} name={m} value={fmt(v, c)} />
+              ))}
+              {rows.length === 100 && <p>First 100 entries</p>}
+            </div>
+          ) : peak ? (
+            <button className="peak" onClick={() => inspect(peak)}>
+              Peak day · {monthLabel(month).split(" ")[0]} {peak} · {fmt(max)}{" "}
+              <ChevronRight />
+            </button>
+          ) : (
+            <p>No spending recorded</p>
+          )}
+        </>
+      ) : (
+        <p>Refresh FX to view spending</p>
+      )}
+    </section>
+  );
+}
+function Budget({ s, go }: Props) {
+  const o = s.overview,
+    b = o.budget,
+    v = o.spent,
+    r = o.remaining,
+    f = o.flexible,
+    cap = o.discretionary;
+  const pct = b && v !== null ? Math.round((100 * v) / b) : 0;
+  const spent = Math.min(100, Math.max(0, pct)),
+    reserved = b ? Math.min(100 - spent, (100 * (o.bills || 0)) / b) : 0;
+  return (
+    <section className="panel budget">
+      <h2>
+        Monthly budget
+        <button onClick={() => go(5)}>
+          Edit <ChevronRight />
+        </button>
+      </h2>
+      {b === null ? (
+        <button onClick={() => go(5)}>Set your spending limit</button>
+      ) : r === null ? (
+        <p>Reconcile this month before using the budget.</p>
+      ) : (
+        <>
+          <div className="budgetTop">
+            <div>
+              <em>{r < 0 ? "Over budget" : "Remaining"}</em>
+              <strong>{fmt(Math.abs(r))}</strong>
+            </div>
+            <span className={r < 0 || (f !== null && f < 0) ? "bad" : "good"}>
+              {r < 0
+                ? "Over limit"
+                : f === null
+                  ? "Check bills"
+                  : f < 0
+                    ? "Bills exceed plan"
+                    : o.daysLeft + " days left"}
+            </span>
+          </div>
+          <svg
+            className="track"
+            viewBox="0 0 100 4"
+            preserveAspectRatio="none"
+            aria-label="Budget allocation"
+          >
+            <rect width="100" height="4" fill="#e8ece9" />
+            <rect
+              width={spent}
+              height="4"
+              fill={r < 0 ? "#a83d27" : "#18796b"}
+            />
+            <rect x={spent} width={reserved} height="4" fill="#f1b657" />
+          </svg>
+          <div className="between">
+            <span>{b ? pct + "% used" : "Zero limit"}</span>
+            {fmt(b)} limit
+          </div>
+          <Line
+            name={
+              <>
+                <i className="dot" />
+                Spent so far
+              </>
+            }
+            value={fmt(v)}
+          />
+          <Line
+            name={
+              <>
+                <i className="dot bill" />
+                Upcoming outflows
+              </>
+            }
+            value={fmt(o.bills)}
+          />
+          <Line
+            name={
+              f !== null && f < 0
+                ? "Projected overrun"
+                : "Left after commitments"
+            }
+            value={fmt(f)}
+          />
+          {cap !== null && (
+            <div className="pace">
+              <b>{fmt(cap)} available for new spending</b>
+              <div>
+                {f! > cap ? "Cash reserves are the tighter limit. " : ""}
+                {o.daysLeft
+                  ? fmt(Math.floor(cap / o.daysLeft)) +
+                    " per day from tomorrow if you defer investing."
+                  : "Last day of the month."}
+              </div>
+            </div>
+          )}
+        </>
+      )}
+    </section>
+  );
+}
+function Choice({ s, go }: Props) {
+  const [amount, change] = use(0);
+  const o = s.overview,
+    d = s.decision;
+  if (o.discretionary === null || d.block || !d.action) return null;
+  const cap = o.discretionary,
+    spend = Math.min(amount, cap),
+    invest = Math.min(d.action, Math.max(0, d.free - spend));
+  return (
+    <section className="panel split">
+      <h2>
+        Spend or invest?
+        <button onClick={() => go(4)}>
+          Explore What-if <ArrowRight />
+        </button>
+      </h2>
+      <p>
+        Keep your reserve intact. Try setting aside more for family spending
+        before investing.
+      </p>
+      <div className="between">
+        <span>
+          New spending<b>{fmt(spend)}</b>
+        </span>
+        <span>
+          Invest up to<b>{fmt(invest)}</b>
+        </span>
+      </div>
+      <input
+        type="range"
+        aria-label="New spending"
+        min="0"
+        max={cap}
+        value={spend}
+        onChange={(e) => change(+e.target.value)}
+      />
+      <Line
+        name="Remaining investment target"
+        value={fmt(d.gap + d.action - invest)}
+      />
+    </section>
+  );
+}
+function Today(p: Props) {
+  const { s, go } = p,
+    d = s.decision,
+    [open, toggle] = use(false);
+  const due = s.policy?.events
+    .filter((e) => e.amount < 0 && e.day > s.day && e.day <= d.until)
+    .sort((a, b) => a.day.localeCompare(b.day))[0];
+  const over = s.overview.flexible !== null && s.overview.flexible < 0;
+  const creditExcess =
+    s.credit && s.credit.day === s.day
+      ? Math.max(0, s.credit.owed - s.credit.limit)
+      : 0;
+  useEffect(() => {
+    const sync = () => {
+      if (
+        document.visibilityState === "visible" &&
+        !document.querySelector(".creditForm")
+      )
+        p.call("state");
+    };
+    const timer = setInterval(sync, 60000);
+    document.addEventListener("visibilitychange", sync);
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener("visibilitychange", sync);
+    };
+  }, [s.rev, s.user]);
+  return (
+    <>
+      <CashStrip {...p} />
+      <button
+        className="miniBudget"
+        onClick={() =>
+          document.querySelector(".budget")?.scrollIntoView({ block: "center" })
+        }
+      >
+        <span>
+          Budget ·{" "}
+          {s.overview.remaining == null
+            ? "Review"
+            : fmt(Math.abs(s.overview.remaining)) +
+              (s.overview.remaining < 0 ? " over" : " left")}
+        </span>
+        <span>
+          {s.overview.budget != null &&
+          s.overview.spent != null &&
+          s.overview.budget > 0
+            ? Math.round((100 * s.overview.spent) / s.overview.budget) +
+              "% used"
+            : ""}{" "}
+          <ChevronRight />
+        </span>
+      </button>
+      <section className="next">
+        <div>
+          <small>Today’s decision</small>
+          <h2>
+            {d.block ||
+              (d.free < 0
+                ? "Cover a " + fmt(-d.free) + " shortfall"
+                : creditExcess
+                  ? "Check the credit limit"
+                  : over
+                    ? "Review spending first"
+                    : d.action
+                      ? "Invest up to " + fmt(d.action)
+                      : "Hold cash for now")}
+          </h2>
+          <p>
+            {d.block
+              ? "Complete the missing checks before deciding how much to invest."
+              : d.free < 0
+                ? "Your projected balance falls below protected cash. Review bills before investing."
+                : creditExcess
+                  ? fmt(creditExcess) +
+                    " over the credit limit. Confirm any extra payments before investing."
+                  : over
+                    ? "Upcoming outflows put you " +
+                      fmt(-s.overview.flexible!) +
+                      " over budget. Check the bill schedule before investing."
+                    : `${due ? fmt(-due.amount) + " due " + date(due.day).split(",")[0] + ". " : ""}After investing, cash bottoms at ${fmt(d.low)}. ${d.gap ? fmt(d.gap) + " of your target remains." : "Your target is covered."}`}
+          </p>
+          <button
+            onClick={() =>
+              d.block ? go(d.block.startsWith("Review") ? 5 : 3) : toggle(!open)
+            }
+          >
+            {d.block
+              ? "Review inputs"
+              : open
+                ? "Hide calculation"
+                : "See calculation"}{" "}
+            <ArrowRight size={17} />
+          </button>
+        </div>
+      </section>
+      {open && !d.block && (
+        <section className="panel">
+          <h2>How this works</h2>Policy v{s.version} · through {date(d.until)} ·{" "}
+          {s.accounts.filter((a) => !a.closed).length} sources reconciled
+          {d.points.map(([day, v], i) => (
+            <Line
+              key={i}
+              name={date(day) + " before investing"}
+              value={fmt(v)}
+            />
+          ))}
+          <Line
+            name="Protected cash"
+            value={fmt(s.policy.floor + s.policy.held)}
+          />
+          <Line name="Contribution room" value={fmt(s.policy.room)} />
+          <Line name="Target gap before action" value={fmt(d.gap + d.action)} />
+          <Line name="Binding constraint" value={d.constraint} />
+          <Line name="Low point after action" value={fmt(d.low)} />
+          <p>
+            Based on today’s closing cash, which already includes this month’s
+            residual. Higher bills reduce room. Waiting preserves liquidity but
+            delays investing. Recheck before acting today.
+          </p>
+          <button onClick={() => go(4)}>
+            Compare alternatives <ChevronRight />
+          </button>
+        </section>
+      )}
+      <div className="grid">
+        <Heat key={s.rev} {...p} />
+        <Budget {...p} />{" "}
+      </div>
+      {!creditExcess && !over && <Choice {...p} />}
+      <div className="grid">
+        <Allocation {...p} index={0} />
+        <Forecast {...p} />
+      </div>
+      <Activity {...p} limit={4} />
+    </>
+  );
+}
+function Line({ name, value }: { name: ReactNode; value: ReactNode }) {
+  return (
+    <div className="line">
+      <span>{name}</span>
+      <strong>{value}</strong>
+    </div>
+  );
+}
+function Allocation({ s, go, index }: Props & { index: number }) {
+  const m = s.months[index];
+  let offset = 0;
+  return (
+    <section className="panel">
+      <h2>
+        Income allocation{" "}
+        <button title="Open cash flow" onClick={() => go(1)}>
+          <ChevronRight />
+        </button>
+      </h2>
+      {!m ? (
+        "Update FX to continue"
+      ) : (
+        <>
+          <p>
+            {
+              [
+                "Month to date",
+                "Last 3 months",
+                "Last 12 months",
+                "Same month last year",
+                "Previous month",
+              ][index]
+            }{" "}
+            · cash basis
+          </p>
+          <div className="alloc">
+            {m.shares.length > 0 && m.shares.every((v) => v >= 0) && (
+              <div className="ring">
+                <svg viewBox="0 0 120 120">
+                  {m.shares.map((v, i) => {
+                    let pos = offset;
+                    offset += v;
+                    return (
+                      <circle
+                        key={i}
+                        cx="60"
+                        cy="60"
+                        r="51"
+                        pathLength="100"
+                        fill="none"
+                        stroke={colors[i]}
+                        strokeWidth="13"
+                        strokeDasharray={Math.max(0, v - 0.65) + " 100"}
+                        strokeDashoffset={-pos}
+                        transform="rotate(-90 60 60)"
+                      />
+                    );
+                  })}
+                </svg>
+                <div>
+                  <strong>{fmt(m.amounts[0])}</strong>Income
+                </div>
+              </div>
+            )}
+            <div>
+              {labels.map((l, i) => (
+                <div className="legend" key={i}>
+                  <svg width="10" height="10">
+                    <circle cx="5" cy="5" r="5" fill={colors[i]} />
+                  </svg>
+                  {l}
+                  <b>{m.shares.length ? m.shares[i] + "%" : "—"}</b>
+                </div>
+              ))}
+            </div>
+          </div>
+          {!m.shares.length && "Ratios need positive income."}
+          {s.policy && (
+            <Line name="Investing target" value={s.policy.target + "%"} />
+          )}
+        </>
+      )}
+    </section>
+  );
+}
+function Forecast({ s, go }: Props) {
+  const d = s.decision;
+  return (
+    <section className="panel">
+      <h2>
+        Cash outlook
+        <button title="Open wealth" onClick={() => go(2)}>
+          <ChevronRight />
+        </button>
+      </h2>
+      <p>Next 30 days · before action</p>
+      <strong className="big">{fmt(s.cash)}</strong> available today
+      {d.block ? (
+        <p>{d.block}</p>
+      ) : (
+        <Chart
+          points={d.points}
+          floor={s.policy.floor + s.policy.held}
+          until={d.until}
+        />
+      )}
+    </section>
+  );
+}
+function Chart({
+  points,
+  floor,
+  until,
+}: {
+  points: [string, number][];
+  floor: number;
+  until: string;
+}) {
+  let data = [...points, [until, points.at(-1)![1]] as [string, number]],
+    vs = [floor, ...data.map((x) => x[1])],
+    hi = Math.max(...vs),
+    lo = Math.min(...vs),
+    y = (v: number) => 18 + (76 * (hi - v)) / (hi - lo || 1),
+    x = (d: string) =>
+      6 + (345 * (Date.parse(d) - Date.parse(data[0][0]))) / 2592000000;
+  let path =
+    "M6 " +
+    y(data[0][1]) +
+    data.map(([d, v]) => " H" + x(d) + " V" + y(v)).join("");
+  return (
+    <>
+      <svg className="chart" viewBox="0 0 360 115" aria-label="Cash projection">
+        <defs>
+          <linearGradient id="area" x2="0" y2="1">
+            <stop stopColor="#99d9c6" stopOpacity=".6" />
+            <stop offset="1" stopColor="#99d9c6" stopOpacity=".04" />
+          </linearGradient>
+        </defs>
+        <path d={path + "V110H6Z"} fill="url(#area)" />
+        <path d={path} stroke="#157b6b" strokeWidth="3" fill="none" />
+        <path
+          d={"M0 " + y(floor) + "h360"}
+          stroke="#ab741b"
+          strokeDasharray="5 4"
+        />
+        {data.map(([d, v], i) => (
+          <circle key={i} cx={x(d)} cy={y(v)} r="4" fill="#107567" />
+        ))}
+      </svg>
+      <div className="between">
+        <span>Today</span>
+        {date(until)}
+      </div>
+      <Line name="Protected floor" value={fmt(floor)} />
+      <details>
+        <summary>Daily changes</summary>
+        {data.map(([d, v], i) => (
+          <Line key={i} name={date(d)} value={fmt(v)} />
+        ))}
+      </details>
+    </>
+  );
+}
+function Activity({ s, call, limit = 100 }: Props & { limit?: number }) {
+  const [rows, set] = use<Row[]>([]);
+  useEffect(() => {
+    call("entries").then((r) => set(r?.rows || []));
+  }, [s.rev]);
+  return (
+    <section className="panel">
+      <h2>
+        Recent entries <span className="muted">Journal</span>
+      </h2>
+      {!rows.length && "No entries yet."}
+      {rows.slice(0, limit).map(([day, m, v, k, c, id, b], i) => (
+        <details key={i}>
+          <summary>
+            {v > 0 ? <ArrowDownLeft /> : <ArrowUpRight />}
+            <span>
+              {m}
+              <em>
+                {date(day)} · {k}
+              </em>
+            </span>
+            <strong>{fmt(v, c)}</strong>
+          </summary>
+          {s.accounts.find((a) => a.id === id)?.name} · Batch {b}
+        </details>
+      ))}
+    </section>
+  );
+}
+function Flow(p: Props) {
+  const [i, set] = use(0),
+    m = p.s.months[i],
+    t = p.s.policy?.target;
+  return (
+    <>
+      <select
+        aria-label="Period"
+        value={i}
+        onChange={(e) => set(+e.target.value)}
+      >
+        {[
+          "This month",
+          "3 months",
+          "12 months",
+          "Last year",
+          "Previous month",
+        ].map((x, j) => (
+          <option key={j} value={j}>
+            {x}
+          </option>
+        ))}
+      </select>
+      <div className="grid">
+        <Allocation {...p} index={i} />
+        {m && (
+          <section className="panel">
+            <h2>Cash breakdown</h2>
+            {[
+              "Take-home",
+              ...labels,
+              "Other funding",
+              "Unmatched transfers",
+            ].map((x, j) => (
+              <Line
+                key={j}
+                name={x}
+                value={fmt([...m.amounts, m.other, m.transfers][j])}
+              />
+            ))}
+            {m.shares.length > 0 && t != null && (
+              <p>
+                Investing vs target · {(m.shares[1] - t).toFixed(1)} pp ·{" "}
+                {fmt(m.amounts[2] - Math.round((m.amounts[0] * t) / 100))}
+              </p>
+            )}
+          </section>
+        )}
+      </div>
+      <Activity {...p} />
+    </>
+  );
+}
+function Wealth(p: Props) {
+  const { s } = p;
+  return (
+    <>
+      <div className="grid">
+        <Forecast {...p} />
+        <section className="panel">
+          <h2>Liquid cash</h2>
+          {s.accounts
+            .filter((a) => !a.closed)
+            .map((a) => (
+              <Line
+                key={a.id}
+                name={a.owner + " · " + a.name}
+                value={fmt(a.balance, a.currency)}
+              />
+            ))}
+          {s.cash != null && s.months[0]?.amounts[1] > 0 && (
+            <p>
+              {(s.cash / s.months[0].amounts[1]).toFixed(1)} months at this
+              month’s recorded spending. Partial months can overstate runway.
+            </p>
+          )}
+          <p>
+            Cash only. Investment values and outstanding loans are excluded.
+          </p>
+        </section>
+      </div>
+      <Activity {...p} />
+    </>
+  );
+}
+function Field({
+  title,
+  v,
+  set,
+  type = "number",
+}: {
+  title: string;
+  v: string | number;
+  set: (v: string) => void;
+  type?: string;
+}) {
+  return (
+    <label>
+      {title}
+      <input
+        required
+        type={type}
+        onBlur={(e) => {
+          if (type === "number") e.currentTarget.value = String(v);
+        }}
+        step={type === "number" ? "any" : undefined}
+        {...(type === "number" ? { defaultValue: v } : { value: v })}
+        onChange={(e) => set(e.target.value)}
+      />
+    </label>
+  );
+}
+function Statements(p: Props) {
+  const { s, call } = p,
+    [id, choose] = use(s.accounts[0]?.id || ""),
+    a = s.accounts.find((x) => x.id === id);
+  return (
+    <>
+      <section className="panel">
+        <h2>Monthly inbox</h2>
+        <p>Evaluation only. Use invented statements.</p>
+        <InboxFiles {...p} a={a} choose={choose} />
+        <h3>Family accounts</h3>
+        {s.accounts.map((x) => (
+          <button
+            className="account"
+            key={x.id}
+            aria-pressed={x.id === id}
+            onClick={() => choose(x.id)}
+          >
+            {x.name} · {x.currency} · {x.owner}
+            <em>
+              {x.start} → Through {x.closed || x.through || "Pending"} ·{" "}
+              {x.closed
+                ? "Closed"
+                : x.stale || x.through !== s.day
+                  ? "Reconcile"
+                  : "Reconciled"}
+            </em>
+          </button>
+        ))}
+        <details open={!a}>
+          <summary>
+            <Plus /> Add cash account
+          </summary>
+          <form
+            onSubmit={async (e) => {
+              e.preventDefault();
+              const f = e.currentTarget,
+                data = Object.fromEntries(new FormData(f));
+              if (
+                await call("account", {
+                  ...data,
+                  opening: cents(String(data.opening)),
+                })
+              )
+                f.reset();
+            }}
+          >
+            <label>
+              Account name
+              <input name="name" required />
+            </label>
+            {Object.entries({
+              currency: ["USD", "INR"],
+              owner: [
+                "Shared",
+                ...(s.demo ? ["Alex", "Sam"] : ["Owner", "Partner"]),
+              ],
+              kind: ["Checking", "Savings", "Cash"],
+            }).map(([k, v]) => (
+              <label key={k}>
+                {k}
+                <select name={k}>
+                  {v.map((x) => (
+                    <option key={x}>{x}</option>
+                  ))}
+                </select>
+              </label>
+            ))}
+            <label>
+              First day
+              <input
+                name="start"
+                type="date"
+                defaultValue={s.day.slice(0, 8) + "01"}
+                required
+              />
+            </label>
+            <label>
+              Opening balance
+              <input type="number" step=".01" name="opening" required />
+            </label>
+            <button className="primary">Create account</button>
+          </form>
+        </details>
+        {s.accounts.some((a) => a.currency === "INR") && (
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              call("fx", {
+                fx: Math.round(
+                  Number(new FormData(e.currentTarget).get("fx")) * 1e6,
+                ),
+              });
+            }}
+          >
+            <label>
+              USD per INR today
+              <input name="fx" type="number" step=".000001" required />
+            </label>
+            <button>Update FX</button>
+          </form>
+        )}
+      </section>
+      {a && !a.closed && (
+        <details open>
+          <summary>Manual verification · {a.name}</summary>
+          <Import
+            key={a.id + s.rev}
+            {...p}
+            a={a}
+            done={choose}
+            mapping={a.mapping}
+          />
+        </details>
+      )}
+      <section className="panel">
+        <h2>Statement history</h2>
+        {[...s.batches].reverse().map((b) => (
+          <Line
+            key={b.id}
+            name={
+              (s.accounts.find((x) => x.id === b.source)?.name ||
+                b.accountName) +
+              " · " +
+              b.end +
+              " · " +
+              b.count +
+              " entries"
+            }
+            value={
+              b.undone ? (
+                "Reversed"
+              ) : (
+                <button
+                  onClick={() =>
+                    confirm("Append a reversal for this statement?") &&
+                    call("undo", { id: b.id })
+                  }
+                >
+                  Undo
+                </button>
+              )
+            }
+          />
+        ))}
+      </section>
+    </>
+  );
+}
+type Discovery = {
+  rows: Row[];
+  source: string;
+  match: string;
+  currency: string;
+  info: {
+    institution?: string;
+    account_name?: string;
+    opening?: number;
+    closing?: number;
+    start?: string;
+    end?: string;
+    owner?: string;
+    kind?: string;
+    status?: string;
+  };
+};
+function InboxFiles({
+  s,
+  call,
+  a,
+  choose,
+}: Props & { a?: Account; choose: (id: string) => void }) {
+  const [files, pick] = use<File[]>([]),
+    [data, set] = use<Discovery>(),
+    [mapping, map] = use(a?.mapping || {});
+  const file = files[0];
+  useEffect(() => {
+    map(a?.mapping || {});
+  }, [a]);
+  function next() {
+    set(undefined);
+    pick(files.slice(1));
+  }
+  async function read(f: File) {
+    if (f.size > 2000000) {
+      alert("Maximum 2 MB per file");
+      return;
+    }
+    const file = await new Promise<string>((resolve, reject) => {
+      const r = new FileReader();
+      r.onload = () => resolve(String(r.result).split(",")[1]);
+      r.onerror = () => reject(r.error);
+      r.readAsDataURL(f);
+    }).catch(() => {
+      alert("Cannot read file");
+    });
+    if (file) set((await call("discover", { file, mapping })) || undefined);
+  }
+  useEffect(() => {
+    if (file) read(file);
+  }, [file]);
+  if (data)
+    return (
+      <RouteStatement
+        key={s.rev}
+        {...{ s, call, data, mapping }}
+        name={file.name}
+        cancel={next}
+        done={(id) => {
+          choose(id);
+          next();
+        }}
+      />
+    );
+  return (
+    <>
+      <details>
+        <summary>CSV column names</summary>
+        <div className="fields">
+          {"date description amount category currency id"
+            .split(" ")
+            .map((k) => (
+              <Field
+                key={k}
+                title={k}
+                type="text"
+                v={mapping[k] ?? k}
+                set={(v) => map({ ...mapping, [k]: v })}
+              />
+            ))}
+        </div>
+      </details>
+      {file ? (
+        <>
+          <p>
+            {file.name} · {files.length} pending
+          </p>
+          <button onClick={() => read(file)}>Retry file</button>
+          <button onClick={next}>Skip file</button>
+        </>
+      ) : (
+        <label
+          className="drop"
+          onDragOver={(e) => e.preventDefault()}
+          onDrop={(e) => {
+            e.preventDefault();
+            pick([...e.dataTransfer.files]);
+          }}
+        >
+          <Upload /> Drop statements or choose files
+          <input
+            type="file"
+            multiple
+            onChange={(e) => pick([...(e.target.files || [])])}
+          />
+          CSV, XML OFX/QFX or text PDF · review each file separately
+        </label>
+      )}
+    </>
+  );
+}
+function RouteStatement({
+  s,
+  call,
+  data,
+  mapping,
+  name,
+  cancel,
+  done,
+}: {
+  s: State;
+  call: Call;
+  data: Discovery;
+  mapping: Account["mapping"];
+  name: string;
+  cancel: () => void;
+  done: (id: string) => void;
+}) {
+  const { source, match, currency } = data;
+  const [target, set] = use(match || (source ? "new" : ""));
+  const a = s.accounts.find((x) => x.id === target);
+  return (
+    <>
+      <h3>
+        {name} · {currency}
+      </h3>
+      {match ? (
+        <p>
+          Matched {a?.name} · {a?.owner}
+        </p>
+      ) : (
+        <>
+          <p>
+            {source
+              ? "New statement identity. Check for an existing family account before creating one."
+              : "No reliable account ID. Choose where these entries belong."}
+          </p>
+          <label>
+            Destination
+            <select value={target} onChange={(e) => set(e.target.value)}>
+              <option value="">Select account</option>
+              <option value="new">Create a new account</option>
+              {s.accounts
+                .filter(
+                  (x) => x.currency === currency && (!source || !x.source),
+                )
+                .map((x) => (
+                  <option key={x.id} value={x.id}>
+                    {x.name} · {x.owner} {x.closed ? "(closed)" : ""}
+                  </option>
+                ))}
+            </select>
+          </label>
+        </>
+      )}
+      {target && (
+        <Import key={target} {...{ s, call, a, data, mapping, done }} />
+      )}
+      <button onClick={cancel}>Skip file</button>
+    </>
+  );
+}
+function Import({
+  s,
+  call,
+  a,
+  data,
+  mapping,
+  done,
+}: {
+  s: State;
+  call: Call;
+  a?: Account;
+  data?: Discovery;
+  mapping: Account["mapping"];
+  done: (id: string) => void;
+}) {
+  const info = data?.info || {},
+    currency = a?.currency || data!.currency;
+  const owners = [
+      "Shared",
+      ...(s.demo ? ["Alex", "Sam"] : ["Owner", "Partner"]),
+    ],
+    kinds = ["Checking", "Savings", "Cash"];
+  const dates = data?.rows.map((r) => r[0]).sort() || [];
+  const [name, rename] = use(info.account_name || info.institution || ""),
+    [owner, setOwner] = use(owners.find((x) => x === info.owner) || "Shared"),
+    [kind, setKind] = use(kinds.find((x) => x === info.kind) || "Checking"),
+    [start, from] = use(info.start || dates[0] || a?.through || a?.start || ""),
+    [end, to] = use(info.end || dates.at(-1) || s.day),
+    [opening, open] = use(
+      info.opening == null ? "" : String(info.opening / 100),
+    ),
+    [closing, close] = use(
+      info.closing == null ? "" : String(info.closing / 100),
+    ),
+    [opened, setOpened] = use(info.status?.toLowerCase() === "opened"),
+    [closed, setClosed] = use(info.status?.toLowerCase() === "closed"),
+    [rows, edit] = use<Row[]>(),
+    [warn, mark] = use<number[]>([]),
+    [invalid, flag] = use<number[]>([]),
+    [duplicates, accept] = use(false);
+  const backfill = a && end < a.start;
+  const args = {
+    id: a?.id || "",
+    start,
+    end,
+    closing: cents(closing),
+    mapping,
+    source: data?.source || "",
+    new: { name, owner, kind, currency, opening: cents(opening) },
+    statementOpening: a ? info.opening : undefined,
+    opened: (!a?.through || backfill) && opened,
+    closed: !backfill && closed,
+  };
+  async function preview() {
+    const j = data
+      ? await call("inspect", { ...args, rows: data.rows })
+      : await call("preview", {
+          ...args,
+          file: btoa((await call("sample")).file),
+        });
+    if (!j) return;
+    edit((data?.rows || j.rows).map((r: Row) => [...r]));
+    mark(j.warning);
+    flag(j.invalid);
+    accept(false);
+  }
+  const delta = (rows || []).reduce((v, r) => v + r[2], 0);
+  const sum = backfill ? a.opening : (a?.balance ?? cents(opening)) + delta;
+  return (
+    <section className="panel">
+      {!data && a && (
+        <h2>
+          {a.name}{" "}
+          <button onClick={() => call("stale", { id: a.id })}>
+            Mark stale
+          </button>
+        </h2>
+      )}
+      {!a && (
+        <div className="fields">
+          <Field title="Account name" type="text" v={name} set={rename} />
+          <label>
+            Owner
+            <select value={owner} onChange={(e) => setOwner(e.target.value)}>
+              {owners.map((x) => (
+                <option key={x}>{x}</option>
+              ))}
+            </select>
+          </label>
+          <label>
+            Type
+            <select value={kind} onChange={(e) => setKind(e.target.value)}>
+              {kinds.map((x) => (
+                <option key={x}>{x}</option>
+              ))}
+            </select>
+          </label>
+          <Field title="Opening balance" v={opening} set={open} />
+        </div>
+      )}
+      {a && (
+        <p>
+          {backfill
+            ? "Must close at " + fmt(a.opening, currency)
+            : "Starting cash " + fmt(a.balance, currency)}
+        </p>
+      )}
+      {a && info.owner && info.owner !== a.owner && (
+        <p role="alert">
+          Statement owner {info.owner} differs from {a.owner}. Check the
+          destination before confirming.
+        </p>
+      )}
+      {a && a.closed && (
+        <p>
+          Closed {a.closed}. Only earlier history can be added. Undo the final
+          statement to correct a closure.
+        </p>
+      )}
+      {data && (
+        <p>
+          {data.rows.length} entries · Verify the full statement dates and
+          balances. Missing dates default to the first and last transaction.
+        </p>
+      )}
+      <div className="fields">
+        <Field title="From" v={start} set={from} type="date" />
+        <Field title="Through" v={end} set={to} type="date" />
+        <Field title="Closing balance" v={closing} set={close} />
+      </div>
+      {(!a?.through || backfill) && (
+        <label>
+          <input
+            type="checkbox"
+            checked={opened}
+            onChange={(e) => setOpened(e.target.checked)}
+          />{" "}
+          Account opened on the first day shown
+        </label>
+      )}
+      {!backfill && (
+        <label>
+          <input
+            type="checkbox"
+            checked={closed}
+            onChange={(e) => setClosed(e.target.checked)}
+          />{" "}
+          Final statement · close account at zero
+        </label>
+      )}
+      {!rows ? (
+        <>
+          {data ? (
+            <button
+              className="primary"
+              disabled={
+                !closing || !start || !end || (!a && (!opening || !name.trim()))
+              }
+              onClick={preview}
+            >
+              Review entries
+            </button>
+          ) : (
+            <>
+              {s.demo && <button onClick={preview}>Preview example CSV</button>}
+              {a?.through === s.day && (
+                <button disabled={!closing} onClick={() => edit([])}>
+                  Verify unchanged balance
+                </button>
+              )}
+            </>
+          )}
+        </>
+      ) : (
+        <>
+          {rows.map((r, n) => (
+            <div className="line" key={n}>
+              <span>
+                {r[0]} · {r[1]} · {fmt(r[2], r[4] === "INR" ? "INR" : "USD")}{" "}
+                {warn.includes(n) && " · Possible duplicate"}
+                {invalid.includes(n) && " · Check ID, currency and category"}
+              </span>
+              <select
+                aria-label={"Category " + n}
+                value={r[3]}
+                onChange={(e) => {
+                  r[3] = e.target.value;
+                  edit([...rows]);
+                }}
+              >
+                {[
+                  "Review",
+                  "Income",
+                  "Spend",
+                  "Interest",
+                  "Invest",
+                  "Principal",
+                  "Transfer",
+                  "Other",
+                ].map((x) => (
+                  <option key={x}>{x}</option>
+                ))}
+              </select>
+              <button
+                onClick={() => {
+                  edit(rows.filter((_, i) => i !== n));
+                  const shift = (v: number[]) =>
+                    v.filter((i) => i !== n).map((i) => (i > n ? i - 1 : i));
+                  mark(shift(warn));
+                  flag(shift(invalid));
+                }}
+              >
+                Exclude
+              </button>
+            </div>
+          ))}
+          {backfill && (
+            <Line
+              name="Earlier opening balance"
+              value={fmt(a.opening - delta, currency)}
+            />
+          )}
+          <Line name="Expected closing" value={fmt(sum, currency)} />
+          <label>
+            <input
+              type="checkbox"
+              checked={duplicates}
+              onChange={(e) => accept(e.target.checked)}
+            />{" "}
+            I reviewed repeated purchases and confirmed they are distinct.
+          </label>
+          <button
+            className="primary"
+            disabled={
+              !closing ||
+              sum !== args.closing ||
+              (!a && (!opening || !name.trim()))
+            }
+            onClick={async () => {
+              const result = await call("confirm", {
+                ...args,
+                rows,
+                duplicates,
+              });
+              if (result) done(result.id);
+            }}
+          >
+            Confirm statement
+          </button>
+          <button onClick={() => edit(undefined)}>Cancel</button>
+        </>
+      )}
+    </section>
+  );
+}
+function Review({ s, call }: Props) {
+  const [p, set] = use<Policy>({
+    ...(s.proposal?.policy ||
+      s.policy || { floor: 0, held: 0, target: 0, room: 0, events: [] }),
+    asof: s.day,
+  });
+  const [text, note] = use(""),
+    [password, pw] = use(""),
+    [code, otp] = use(""),
+    [secret, seed] = use(""),
+    [newcode, verify] = use(""),
+    [token, invite] = use("");
+  const creds = { password, code };
+  return (
+    <>
+      <section className="panel">
+        <h2>Household policy · v{s.version}</h2>
+        <p>
+          Signed in as {s.user}. Both adults see all balances, entries, notes
+          and scenarios. Approval moves no money.
+        </p>
+        <div className="fields">
+          {(["floor", "held", "room", "target"] as const).map((k, i) => (
+            <Field
+              key={k}
+              title={
+                [
+                  "Reserve floor",
+                  "Other earmarks",
+                  "Remaining contribution room",
+                  "Investing target %",
+                ][i]
+              }
+              v={p[k] / (i === 3 ? 1 : 100)}
+              set={(v) => set({ ...p, [k]: i === 3 ? +v : cents(v) })}
+            />
+          ))}
+        </div>
+        <Field
+          title="Monthly spending limit (USD)"
+          v={p.budget === undefined ? "" : p.budget / 100}
+          set={(v) => set({ ...p, budget: v === "" ? undefined : cents(v) })}
+        />
+        <p>
+          Budget reserves all remaining negative events this month, including
+          any debt minimums. Edit credit on Today.
+        </p>
+        <h3>Confirmed cash events</h3>
+        <p>
+          Enter bills and minimums as negatives. Exclude uncertain income and
+          amounts already earmarked.
+        </p>
+        {p.events.map((e, i) => (
+          <div className="fields" key={i + "-" + p.events.length}>
+            <Field
+              title="Description"
+              type="text"
+              v={e.name}
+              set={(v) => {
+                e.name = v;
+                set({ ...p });
+              }}
+            />
+            <Field
+              title="Due date"
+              type="date"
+              v={e.day}
+              set={(v) => {
+                e.day = v;
+                set({ ...p });
+              }}
+            />
+            <Field
+              title="Amount"
+              v={e.amount / 100}
+              set={(v) => {
+                e.amount = cents(v);
+                set({ ...p });
+              }}
+            />
+            <button
+              onClick={() =>
+                set({ ...p, events: p.events.filter((_, j) => i !== j) })
+              }
+            >
+              Remove
+            </button>
+          </div>
+        ))}
+        <button
+          onClick={() =>
+            set({
+              ...p,
+              events: [...p.events, { name: "Bill", amount: 0, day: s.day }],
+            })
+          }
+        >
+          + Add event
+        </button>
+        <hr />
+        <button
+          className="primary"
+          onClick={() => call("propose", { policy: p })}
+        >
+          Propose policy
+        </button>
+        {s.demo && (
+          <button onClick={() => call("trial", { policy: p })}>
+            Apply in demo
+          </button>
+        )}
+        {s.proposal && (
+          <>
+            <h3>Pending proposal</h3>
+            {Object.entries(s.proposal.votes).map(([k, v]) => (
+              <Line name={k} value={v} key={k} />
+            ))}
+            {JSON.stringify(p) === JSON.stringify(s.proposal.policy)
+              ? ["Accept", "Defer", "Reject"].map((v) => (
+                  <button key={v} onClick={() => call("vote", { vote: v })}>
+                    {v}
+                  </button>
+                ))
+              : "Submit edits to replace the proposal."}
+          </>
+        )}
+      </section>
+      <section className="panel">
+        <h2>Review notes</h2>
+        {s.notes.map((n, i) => (
+          <p key={i}>
+            {n.day} · {n.user} · {n.text}
+          </p>
+        ))}
+        <Field title="Comment" type="text" v={text} set={note} />
+        <button
+          onClick={() => {
+            call("comment", { text });
+            note("");
+          }}
+        >
+          Add comment
+        </button>
+        <button onClick={() => call("review")}>Mark reviewed</button>
+        {Object.entries(s.review).map(([user, x]) => (
+          <p key={user}>
+            {user} reviewed {x.day} · {s.batches.length - x.batches} imports
+            since
+          </p>
+        ))}
+      </section>
+      <section className="panel">
+        <h2>Access & export</h2>
+        {!s.demo && (
+          <>
+            <Field
+              title="Re-enter password"
+              type="password"
+              v={password}
+              set={pw}
+            />
+            {s.mfa && (
+              <Field
+                title="Authenticator code"
+                type="password"
+                v={code}
+                set={otp}
+              />
+            )}
+            {s.user === "Owner" && (
+              <button
+                onClick={async () =>
+                  invite((await call("invite", creds))?.token)
+                }
+              >
+                Invite partner
+              </button>
+            )}
+            {token && <p>Single use · 15 minutes · {token}</p>}
+            <button onClick={async () => seed((await call("secret"))?.secret)}>
+              Set up authenticator
+            </button>
+            {secret && (
+              <>
+                <p>Manual setup key · {secret}</p>
+                <Field
+                  title="New authenticator code"
+                  type="text"
+                  v={newcode}
+                  set={verify}
+                />
+                <button
+                  onClick={() => call("mfa", { ...creds, secret, newcode })}
+                >
+                  Enable and sign out
+                </button>
+              </>
+            )}
+          </>
+        )}
+        <button
+          onClick={async () => {
+            const j = await call("export", creds);
+            if (j) save(j.csv);
+          }}
+        >
+          Export journal CSV
+        </button>
+      </section>
+    </>
+  );
+}
+function Lab({ s, call, go }: Props) {
+  const blank = {
+    name: "Alternative " + (s.plans.length + 1),
+    rate: 0,
+    fees: 0,
+    tax: 0,
+    inflation: 0,
+    vol: 0,
+    extra: 0,
+    goal: 0,
+    floor: s.policy?.floor || 0,
+    changes: [] as { start: number; end: number; amount: number }[],
+  };
+  const [draft, set] = use(blank),
+    [real, toggle] = use(false),
+    [mode, choose] = use(0),
+    [amount, change] = use(25000),
+    [horizon, select] = use(1),
+    [preview, display] = use<{ baseline: Result; result: Result }>(),
+    [saving, savePlan] = use(false),
+    [reset, refresh] = use(0);
+  const income = s.months[0]?.amounts[0] || 0;
+  const presets = [
+    "Invest more",
+    "Cut spending",
+    "Big purchase",
+    "Income pause",
+  ];
+  const effect = mode === 0 ? 0 : mode === 1 ? amount : -amount;
+  const plan = {
+    ...draft,
+    extra: mode === 0 ? amount : 0,
+    changes:
+      mode === 0
+        ? draft.changes
+        : [
+            { start: 1, end: mode === 1 ? 240 : 1, amount: effect },
+            ...draft.changes,
+          ],
+  };
+  const encoded = JSON.stringify(plan);
+  useEffect(() => {
+    let active = true;
+    display(undefined);
+    if (s.decision.block) return;
+    const timer = setTimeout(async () => {
+      const j = await call("model", { plan: JSON.parse(encoded) });
+      if (active) display(j || undefined);
+    }, 110);
+    return () => {
+      clearTimeout(timer);
+      active = false;
+    };
+  }, [encoded, s.rev]);
+  const monthly =
+    (s.months[0]?.amounts[4] || 0) +
+    effect -
+    plan.extra +
+    draft.changes.reduce((sum, e) => sum + (e.start === 1 ? e.amount : 0), 0);
+  const low =
+    s.decision.low +
+    s.decision.action +
+    Math.min(0, effect - plan.extra) -
+    plan.floor -
+    (s.policy?.held || 0);
+  const years = [1, 5, 10, 20],
+    future = preview?.result.years[horizon][+real],
+    before = preview?.baseline.years[horizon][+real];
+  const signed = (n: number) => (n > 0 ? "+" : "") + fmt(n);
+  function preset(i: number) {
+    choose(i);
+    change([25000, 20000, 100000, income][i]);
+    set({ ...draft, name: presets[i] + " " + (s.plans.length + 1) });
+  }
+  return (
+    <>
+      {s.decision.block ? (
+        <section className="panel">
+          <h2>{s.decision.block}</h2>
+          <button onClick={() => go(0)}>Review Today</button>
+        </section>
+      ) : (
+        <section className="panel fast">
+          <div className="modes">
+            {presets.map((name, i) => (
+              <button
+                key={name}
+                aria-pressed={mode === i}
+                onClick={() => preset(i)}
+              >
+                {name}
+              </button>
+            ))}
+          </div>
+          <div className="sandbox">
+            <div>
+              <label className="dial">
+                {
+                  [
+                    "Extra per month",
+                    "Spend less each month",
+                    "One-time cost",
+                    "Lost income in month 1",
+                  ][mode]
+                }
+                <input
+                  type="number"
+                  aria-label="Change amount"
+                  min="0"
+                  step=".01"
+                  value={amount / 100 || ""}
+                  onChange={(e) => change(Math.max(0, cents(e.target.value)))}
+                />
+              </label>
+              <input
+                type="range"
+                aria-label="Adjust amount"
+                min={0}
+                step={2500}
+                max={Math.max(
+                  250000,
+                  mode === 3 ? income : mode === 2 ? 500000 : 0,
+                  amount,
+                )}
+                value={amount}
+                onChange={(e) => change(+e.target.value)}
+              />
+              <div className="steps">
+                {[-100, -25, 25, 100].map((n) => (
+                  <button
+                    key={n}
+                    onClick={() => change(Math.max(0, amount + n * 100))}
+                  >
+                    {n > 0 ? "+" : "−"}${Math.abs(n)}
+                  </button>
+                ))}
+                <button
+                  onClick={() => {
+                    set(blank);
+                    choose(0);
+                    change(0);
+                    refresh(reset + 1);
+                  }}
+                >
+                  Reset
+                </button>
+              </div>
+              <Line name="First month cash change" value={signed(monthly)} />
+              <Line
+                name="30-day reserve stress test"
+                value={low < 0 ? fmt(-low) + " short" : fmt(low) + " spare"}
+              />
+              <p>
+                Stress test applies the preset cost today, before any savings or
+                custom changes. The long-term model repeats monthly cash flow
+                separately.
+              </p>
+            </div>
+            <div className="projection">
+              <div className="modes">
+                {years.map((y, i) => (
+                  <button
+                    key={i}
+                    aria-pressed={i === horizon}
+                    onClick={() => select(i)}
+                  >
+                    {y} yr
+                  </button>
+                ))}
+              </div>
+              <em>Change in modeled wealth</em>
+              <strong>
+                {future != null && before != null
+                  ? signed(future - before)
+                  : "…"}
+              </strong>
+              <Line name="Baseline" value={fmt(before ?? null)} />
+              <Line name="Alternative" value={fmt(future ?? null)} />
+              <p>
+                {mode === 0 &&
+                amount > 0 &&
+                draft.rate === 0 &&
+                draft.fees === 0
+                  ? fmt(amount * 12 * years[horizon]) +
+                    " moves from cash to investments at 0% return. "
+                  : ""}
+                {!preview
+                  ? "Updating"
+                  : preview.result.breach
+                    ? "Below floor in month " + preview.result.breach
+                    : "No modeled month-end breach"}{" "}
+                · {real ? "Real" : "Nominal"} USD
+              </p>
+            </div>
+          </div>
+          <details key={reset}>
+            <summary>
+              Assumptions & additional changes <ChevronRight />
+            </summary>
+            <p>
+              Repeats this month’s cash residual and investment contributions.
+              Starts with current cash and zero modeled investments. Positive
+              changes add cash. Negative changes spend it.
+            </p>
+            <div className="fields">
+              {(
+                [
+                  "goal",
+                  "floor",
+                  "rate",
+                  "fees",
+                  "inflation",
+                  "vol",
+                  "tax",
+                ] as const
+              ).map((k, i) => (
+                <Field
+                  key={k}
+                  title={
+                    [
+                      "Investment goal",
+                      "Cash floor",
+                      "Annual return %",
+                      "Annual fee %",
+                      "Inflation %",
+                      "Annual volatility %",
+                      "Tax on returns %",
+                    ][i]
+                  }
+                  v={draft[k] / (i === 6 ? 1 : 100)}
+                  set={(v) => set({ ...draft, [k]: i === 6 ? +v : cents(v) })}
+                />
+              ))}
+            </div>
+            {draft.changes.map((e, i) => (
+              <div key={i + "-" + draft.changes.length} className="fields">
+                {(["start", "end", "amount"] as const).map((k, j) => (
+                  <Field
+                    key={j}
+                    title={
+                      ["First month", "Last month", "Monthly cash change"][j]
+                    }
+                    v={e[k] / (j === 2 ? 100 : 1)}
+                    set={(v) =>
+                      set({
+                        ...draft,
+                        changes: draft.changes.map((x, n) =>
+                          n === i ? { ...x, [k]: j === 2 ? cents(v) : +v } : x,
+                        ),
+                      })
+                    }
+                  />
+                ))}
+                <button
+                  onClick={() =>
+                    set({
+                      ...draft,
+                      changes: draft.changes.filter((_, n) => n !== i),
+                    })
+                  }
+                >
+                  Remove
+                </button>
+              </div>
+            ))}
+            <button
+              onClick={() =>
+                set({
+                  ...draft,
+                  changes: [...draft.changes, { start: 1, end: 1, amount: 0 }],
+                })
+              }
+            >
+              + Add change
+            </button>
+          </details>
+          <div className="saveRow">
+            <Field
+              title="Scenario"
+              type="text"
+              v={draft.name}
+              set={(name) => set({ ...draft, name })}
+            />
+            <button
+              className="primary"
+              disabled={saving}
+              onClick={async () => {
+                savePlan(true);
+                await call("plan", { plan });
+                savePlan(false);
+              }}
+            >
+              {saving ? "Saving…" : "Save comparison"}
+            </button>
+          </div>
+        </section>
+      )}
+      <button onClick={() => toggle(!real)}>
+        {real ? "Real dollars" : "Nominal dollars"} · switch
+      </button>
+      <div className="grid">
+        {s.plans.map((x) => (
+          <section key={x.id} className="panel">
+            <h2>{x.plan.name}</h2>
+            {(x.version !== s.version ||
+              s.decision.block ||
+              x.asof !== s.day ||
+              x.base[0] !== s.cash ||
+              x.base[2] !== s.months[0]?.amounts[4] ||
+              x.base[3] !== s.months[0]?.amounts[2]) && (
+              <div>
+                {x.live ? (
+                  <>
+                    <strong>Updated with current family balances</strong>
+                    {[1, 5, 10, 20].map((y, i) => (
+                      <Line
+                        key={y}
+                        name={y + " yr"}
+                        value={
+                          fmt(x.live!.baseline.years[i][+real]) +
+                          " → " +
+                          fmt(x.live!.result.years[i][+real])
+                        }
+                      />
+                    ))}
+                    <p>
+                      Goal month · {x.live.result.hit ?? "Beyond horizon"} ·
+                      Floor breach · {x.live.result.breach ?? "None"}
+                    </p>
+                  </>
+                ) : (
+                  <p>Live forecast paused · {s.decision.block}</p>
+                )}
+                <strong>Original snapshot</strong>
+              </div>
+            )}
+            <p>{x.asof} · baseline → alternative</p>
+            {[1, 5, 10, 20].map((y, i) => (
+              <Line
+                key={y}
+                name={y + " yr"}
+                value={
+                  fmt(x.baseline.years[i][+real]) +
+                  " → " +
+                  fmt(x.result.years[i][+real])
+                }
+              />
+            ))}
+            <p>
+              Floor breach month · {x.result.breach ?? "None"}
+              <br />
+              Goal month · {x.result.hit ?? "Beyond horizon"}
+            </p>
+            {x.solution && (
+              <>
+                <Line
+                  name="Maximum extra purchase now"
+                  value={fmt(x.solution.purchase)}
+                />
+                <Line
+                  name="Extra monthly investment to hit goal within 20 years"
+                  value={
+                    x.solution.required === null
+                      ? "Infeasible"
+                      : fmt(x.solution.required)
+                  }
+                />
+              </>
+            )}
+            <p>
+              200 independent normal return paths · seed 42 · nominal year 20
+              P10 / P50 / P90
+            </p>
+            {x.simulation.bands.map((v) => fmt(v)).join(" / ")}
+            <p>
+              {x.simulation.success}% reached the goal without a breach under
+              these assumptions.
+            </p>
+            <button onClick={() => call("remove", { id: x.id })}>
+              Delete scenario
+            </button>
+          </section>
+        ))}
+      </div>
+    </>
+  );
+}
+createRoot(document.getElementById("root")!).render(<App />);

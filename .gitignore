@@ -1,0 +1,17 @@
+.venv/
+node_modules/
+.state/
+dist/
+__pycache__/
+.*cache/
+.env*
+*.db*
+*.key
+*.pem
+*.csv
+*.pdf
+*.ofx
+*.qfx
+*.zip
+*.enc
+*.sql.gz

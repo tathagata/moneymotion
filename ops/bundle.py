@@ -1,0 +1,33 @@
+"""Copy only the runnable kit. Exclude state, generated binaries and history."""
+
+from pathlib import Path
+from zipfile import ZIP_DEFLATED, ZipFile
+
+files = (
+    """.dockerignore .gitignore Dockerfile Makefile README.md SECURITY.md
+api.py benchmark.py compose.yaml engine.py ledger.py package-lock.json package.json
+phone.py parser.py pyproject.toml recovery.py rehearsal.py schema.sql start.py tsconfig.json uv.lock
+web/index.html web/app.tsx web/app.css web/style.d.ts tests/browser.mjs tests/smoke.mjs tests/test_system.py
+mcp_report.py tests/test_mcp_report.py mcp/package.json mcp/package-lock.json mcp/server.js mcp/card.html mcp/card.js mcp/format.js mcp/test.js mcp/config.js
+docs/overview.md ops/card.mjs ops/mcp-preview.mjs tests/mcp.mjs
+docs/mcp-local.md docs/mcp-security.md docs/api-prompts.md
+ops/nginx.conf ops/bundle.py docs/operations.md docs/progress.md""".split()
+    + ["MoneyMotion Demo.command"]
+)
+
+
+def bundle():
+    target = Path("../MoneyMotion-local.zip")
+    with ZipFile(target, "w", compression=ZIP_DEFLATED) as z:
+        for file in files:
+            if Path(file).is_symlink():
+                raise ValueError()
+            z.write(file, "MoneyMotion/" + file)
+    with ZipFile(target) as z:
+        assert z.testzip() is None
+        assert len(z.namelist()) == len(files) == len(set(files))
+        print(len(files), "files validated")
+
+
+if __name__ == "__main__":
+    bundle()

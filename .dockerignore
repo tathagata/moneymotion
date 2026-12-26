@@ -1,0 +1,15 @@
+**
+!api.py
+!start.py
+!engine.py
+!parser.py
+!ledger.py
+!schema.sql
+!uv.lock
+!pyproject.toml
+!package.json
+!package-lock.json
+!web
+!web/app.tsx
+!web/app.css
+!web/index.html

@@ -1,0 +1,67 @@
+# MoneyMotion on a Mac
+
+A local household finance demo. Use invented data only. The demo opens as Alex and lets anyone with local access switch to Sam. No bank connections, telemetry or funds transfers.
+
+## Quick start
+
+On a Mac mini with Docker Desktop running, extract the local kit, open Terminal in MoneyMotion and run
+
+    docker compose up --build -d
+
+Open http://127.0.0.1:8743 after the database becomes healthy. Check with `docker compose ps`. Stop with `docker compose down`. To also erase this Compose demo use `docker compose down -v`. The demo volume is separate from native installs. The first build downloads pinned images and dependencies.
+
+For a native installation use Node 22 with npm, uv, Python 3.12 and macOS command line tools. With Homebrew available, install missing prerequisites using `brew install node@22 uv`, add Node to the current shell with `export PATH="$(brew --prefix node@22)/bin:$PATH"` and run `uv python install 3.12`. From the project directory run
+
+    make setup demo
+
+Open http://127.0.0.1:8741. After setup double-click **MoneyMotion Demo.command** or run `make demo`. The launcher prints the address. Keep its Terminal window open. Stop with Control-C. Native state survives restarts in .state/demo. Run `make clean-demo` only after stopping the demo to erase it. Avoid cloud-synced directories.
+
+See the [family dashboard, fast scenarios and MCP UI guide](docs/overview.md).
+
+## A two-minute tour
+
+1. Open Today → See calculation. The demo is fixed at June 18, 2026. Current cash already includes the historical residual.
+2. In Joint review, change the upcoming bill from −1500 to −2300. Apply in demo and return to Today. The reserve is short by $300. Change the bill back to −1500.
+3. To try shared approval use Propose policy. Switch via Alex in the header and accept as Sam. In a separate browser profile reload before voting if the proposal is new.
+4. In What-if enter a goal and assumptions, add a one-time change with matching start and end month, and save. Repeat for alternatives. All modeled results depend on the assumptions.
+5. In Statements undo the seeded import. Enter a closing balance of 12000, preview the example CSV and confirm. Mark stale to see advice withheld. To clear a stale flag on the same date, verify the unchanged balance and confirm.
+
+## Family account lifecycle
+
+Drop files into **Statements** before creating an account. Review one file at a time, in date order for each account. The first confirmation creates or links the account and posts the entries in one transaction. Later files with the same institution and stable account ID select that account across the household. A new identifier suggests a new account. Check the destination for existing unlinked accounts. Files without usable identifiers require a choice. Never use masked numbers, recycled IDs, names or last-four digits as stable identifiers.
+
+For a synthetic example, save the following as CSV and import it into the June demo.
+
+    date,description,amount,category,currency,id,institution,account_id,account_name,owner,kind,start,end,opening,closing,status
+    2026-06-12,Bonus,250.00,Income,USD,bonus1,ExampleBank,DEMO001,Holiday,Sam,Savings,2026-06-12,2026-06-18,0,250.00,opened
+
+The columns after id are optional. Repeat identical metadata on every row. OFX bank statements can supply BANKID, ACCTID, ACCTTYPE, BANKTRANLIST dates and LEDGERBAL. The ledger stores a matching digest of the institution and ID. This does not anonymize the file or its transaction details. Confirm the actual coverage dates, especially when only transaction dates are available. Verify the opening and closing balances independently.
+
+- Use opened only for an actual opening on the first covered day. Otherwise an uncovered part of the current month pauses guidance. To extend history backwards, import the immediately preceding statement. Its closing balance must match the existing opening. Current cash stays unchanged.
+- Use closed for a final statement ending at zero. Record both sides of internal transfers. A missing statement or a zero balance alone never closes an account. Closed accounts remain in the timeline and historical reports. Undo the latest import for that account first to correct a mistake.
+- Today recomputes household cash and the 30-day outlook after confirmation. What-if recalculates deterministic comparisons from current cash and month-to-date flows while retaining original simulations and solver results. Future bills, assumptions and targets remain user-managed. The model does not infer recurring events or learn from spending history.
+- Scope is USD and INR checking, savings and cash. Member labels group accounts within one shared household. Credit cards, loans, security holdings, automatic bank sync and unattended folder monitoring are outside this import workflow.
+
+## Import contract
+
+Use UTF-8 with ISO dates, decimal point, signed movements, explicit USD or INR and stable transaction IDs where available. Opening balance is immediately before the first covered day. Check the closing balance against the source. Outflows are negative, refunds are positive Spend and withdrawals are positive Invest. Interest counts as spending. Use Principal only for principal and Transfer for both sides of internal movements. Other is outside allocation. Do not duplicate transfers as purchases. Only include posted items.
+
+    date,description,amount,category,currency,id
+    2026-06-01,Synthetic payroll,1000.00,Income,USD,pay1
+    2026-06-02,Synthetic books,-25.50,Spend,USD,b1
+
+CSV headers can be remapped per account. XML OFX/QFX needs a single CURDEF, STMTTRN records with DTPOSTED, NAME or MEMO, TRNAMT, FITID. Choose categories during review. Text PDFs must extract as a single CSV with one header, at most 10 pages. Scanned files and legacy SGML are unsupported. Stay below 2 MB per file, 3 MB per request and 10,000 rows per confirmation. Split large statements into consecutive periods. The server checks accepted rows again. Original files are discarded.
+
+## Checks
+
+After native setup install the test browser once with `node_modules/.bin/playwright install chromium`. Run `make verify` for lint, formatting, type checks, domain/API tests and browser flows. `make benchmark` loads a disposable 100,000-row ledger. `make rehearse` checks synthetic SQLite recovery and schema restart. `make bundle` creates a local source kit one directory above this folder. Never distribute it as a verified release.
+
+See [operations](docs/operations.md), [security](SECURITY.md) and [tested scope and remaining gaps](docs/progress.md). The 2010 shell/HTML files in the original repository are unused and excluded from the kit.
+
+## Temporary phone demo on macOS
+
+On trusted home Wi-Fi only, run `make phone` after native setup. This uses en0 and DHCP, with a separate synthetic ledger at .state/phone. Open the printed HTTP URL from the same subnet and enter username **demo** and the temporary password in .state/phone/password. Keep the Mac awake. Stop with Control-C or wait 24 hours. The password changes on restart. Do not use real information, reuse a password or expose this port outside the LAN. HTTP provides no transport encryption. If Wi-Fi changes, stop and restart.
+
+## Local read-only demo reports
+
+[Local MCP reports and LM Studio setup](docs/mcp-local.md) covers the native demo bridge. Enabled clients can retain aggregate figures. Use invented data only.

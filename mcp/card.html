@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="en">
+  <meta charset="utf-8" />
+  <!--policy-->
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <style>
+    :root {
+      color-scheme: light dark;
+      font: 15px/1.45 system-ui;
+      --accent: light-dark(#096956, #87e0c7);
+      --line: light-dark(#dae6e1, #354744);
+    }
+    body {
+      margin: 0;
+      padding: 18px;
+      background: light-dark(#f7fbf9, #132320);
+      color: light-dark(#19362f, #effbf7);
+    }
+    header,
+    section {
+      display: flex;
+      justify-content: space-between;
+      gap: 8px;
+      align-items: center;
+      flex-wrap: wrap;
+    }
+    header {
+      color: var(--accent);
+      font-weight: 650;
+    }
+    button {
+      border: 1px solid var(--line);
+      border-radius: 20px;
+      background: transparent;
+      color: inherit;
+      padding: 6px 12px;
+      cursor: pointer;
+    }
+    h1 {
+      font-size: 24px;
+      margin: 14px 0 0;
+    }
+    p {
+      font-size: 13px;
+      opacity: 0.82;
+      margin: 4px 0 14px;
+    }
+    section {
+      padding: 10px 0;
+      border-top: 1px solid var(--line);
+      font-variant-numeric: tabular-nums;
+    }
+    strong {
+      color: var(--accent);
+    }
+  </style>
+  <header>MoneyMotion · Demo<button hidden>Show cents</button></header>
+  <main aria-live="polite">Waiting for a report…</main>
+  <!--script-->
+</html>

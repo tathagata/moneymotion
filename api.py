@@ -1,0 +1,573 @@
+import csv
+import hashlib
+import io
+import json
+import os
+import secrets
+import subprocess
+import sys
+import tempfile
+import time
+from datetime import date, datetime
+from zoneinfo import ZoneInfo
+
+import pyotp
+from argon2 import PasswordHasher
+from fastapi import FastAPI, Request
+from fastapi.responses import FileResponse, JSONResponse, Response
+from starlette.concurrency import run_in_threadpool
+
+import ledger as l
+from engine import check, project, simulate, solve
+
+app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
+origin = os.environ.get("MM_ORIGIN", "http://127.0.0.1:8741")
+demo = os.getenv("MM_MODE") == "demo"
+cookie_name = "mm_demo_" + origin.split(":")[-1] if demo else "mm_private"
+hasher = PasswordHasher()
+attempts = []
+
+
+def hashkey(x):
+    return hashlib.sha256(x.encode()).hexdigest()
+
+
+def now():
+    return int(time.time())
+
+
+def today():
+    return str(datetime.now(ZoneInfo(os.getenv("MM_ZONE", "America/New_York"))).date())
+
+
+@app.middleware("http")
+async def boundary(request, call_next):
+    if request.url.scheme != origin.split(":")[0]:
+        return Response(status_code=403)
+    if request.headers.get("host") != origin.split("//")[1]:
+        return Response(status_code=403)
+    if request.method != "GET" and (
+        request.headers.get("origin") != origin
+        or request.headers.get("content-type") != "application/json"
+    ):
+        return Response(status_code=403)
+    try:
+        r = await call_next(request)
+    except Exception:
+        r = JSONResponse({"error": "Request declined"}, 400)
+    r.headers.update(
+        {
+            "Cache-Control": "no-store",
+            "Content-Security-Policy": "default-src 'self'; frame-ancestors 'none'; object-src 'none'; base-uri 'none'; form-action 'self'; worker-src 'none'",
+            "X-Content-Type-Options": "nosniff",
+            "Referrer-Policy": "no-referrer",
+        }
+    )
+    return r
+
+
+@app.get("/")
+def home():
+    return FileResponse("web/index.html")
+
+
+@app.get("/{asset}")
+def static(asset: str):
+    if asset in ("app.js", "app.css"):
+        return FileResponse("dist/" + asset)
+    return Response(status_code=404)
+
+
+def verify(s, user, p):
+    record = s["members"][user]
+    hasher.verify(record["password"], p["password"])
+    if record.get("otp"):
+        check(
+            pyotp.TOTP(record["otp"]).verify(p.get("code", ""))
+            and record.get("step") != now() // 30
+        )
+        record["step"] = now() // 30
+
+
+def throttle():
+    attempts[:] = [t for t in attempts if t > now() - 60]
+    check(len(attempts) < 10, "Wait a minute before retrying")
+    attempts.append(now())
+
+
+def auth(run, s, p, rev):
+    throttle()
+    user = p["user"]
+    if demo:
+        check(user in ["Alex", "Sam"])
+    else:
+        check(user in ["Owner", "Partner"])
+        if user not in s["members"]:
+            key = "bootstrap" if user == "Owner" else "invite"
+            token, expiry = s[key]
+            check(
+                expiry > now()
+                and secrets.compare_digest(token, hashkey(p["token"]))
+                and 14 <= len(p["password"]) <= 128
+                and p["password"].lower() not in ("moneymotiondemo", "passwordpassword")
+            )
+            s["members"][user] = {"password": hasher.hash(p["password"])}
+            del s[key]
+        else:
+            verify(s, user, p)
+        l.save(run, rev, s)
+    attempts.pop()
+    token = secrets.token_urlsafe()
+    csrf = secrets.token_urlsafe()
+    run("delete from sessions where expires<=?", now())
+    run(
+        "insert into sessions values(?,?,?,?)",
+        hashkey(token),
+        user,
+        now() + 28800,
+        csrf,
+    )
+    r = JSONResponse(dict(csrf=csrf))
+    r.set_cookie(
+        cookie_name,
+        token,
+        max_age=28800,
+        httponly=True,
+        secure=origin.startswith("https"),
+        samesite="strict",
+    )
+    return r
+
+
+def validate(policy, day):
+    check(
+        set(policy) - {"budget"}
+        == {"floor", "room", "held", "events", "target", "asof"}
+    )
+    check(policy["asof"] == day and len(policy["events"]) <= 100)
+    for k in ["floor", "held", "room", "target"]:
+        check(type(policy[k]) is int and 0 <= policy[k] < 10**12)
+    if "budget" in policy:
+        check(type(policy["budget"]) is int and 0 <= policy["budget"] < 10**12)
+    check(policy["target"] <= 100)
+    for e in policy["events"]:
+        check(set(e) == {"day", "amount", "name"})
+        check(
+            str(date.fromisoformat(e["day"])) == e["day"] > day
+            and type(e["amount"]) is int
+            and 0 < abs(e["amount"]) < 10**12
+            and isinstance(e["name"], str)
+            and 0 < len(e["name"]) <= 80
+        )
+
+
+def forecast_base(d):
+    _, _, invest, _, residual = d["months"][0]["amounts"]
+    return [d["cash"], 0, residual, invest]
+
+
+def projection(base, plan):
+    baseline = {**plan, "extra": 0, "changes": []}
+    return dict(baseline=project(base, baseline), result=project(base, plan))
+
+
+def calculate(s, run, plan, preview=False):
+    check(
+        set(plan)
+        == {
+            "rate",
+            "fees",
+            "tax",
+            "inflation",
+            "extra",
+            "goal",
+            "floor",
+            "vol",
+            "name",
+            "changes",
+        }
+    )
+    for k in ["rate", "fees", "tax", "inflation", "extra", "goal", "floor", "vol"]:
+        check(
+            type(plan[k]) is int
+            and (-10000 if k == "rate" else 0)
+            <= plan[k]
+            <= (
+                10**12
+                if k in ["extra", "goal", "floor"]
+                else 100
+                if k == "tax"
+                else 10000
+            )
+        )
+    check(isinstance(plan["name"], str))
+    check(len(plan["changes"]) <= 50 and 0 < len(plan["name"]) <= 50)
+    for e in plan["changes"]:
+        check(set(e) == {"start", "end", "amount"})
+        check(type(e["start"]) is int and type(e["end"]) is int)
+        check(
+            1 <= e["start"] <= e["end"] <= 240
+            and type(e["amount"]) is int
+            and abs(e["amount"]) < 10**12
+        )
+    d = l.dashboard(run, s)
+    check("block" not in d["decision"], "Resolve Today first")
+    base = forecast_base(d)
+    if preview:
+        return projection(base, plan)
+    return dict(
+        id=l.uid(),
+        plan=plan,
+        base=base,
+        asof=s["day"],
+        engine=1,
+        seed=42,
+        **projection(base, plan),
+        simulation=simulate(base, plan),
+        solution=solve(base, plan),
+        version=s["version"],
+    )
+
+
+def execute(p, cookie, csrf):
+    op = p["op"]
+    with l.transaction() as run:
+        rev, s = l.read(run)
+        check(s["demo"] == demo)
+        if not demo:
+            s["day"] = today()
+        if op == "login":
+            return auth(run, s, p, rev)
+        session = run(
+            "select member,csrf from sessions where token=? and expires>?",
+            cookie,
+            now(),
+        ).fetchone()
+        if not session:
+            return JSONResponse(dict(demo=demo), 401)
+        user, key = session
+        if op == "state":
+            public = {
+                k: v
+                for k, v in s.items()
+                if k not in ["bootstrap", "invite", "members"]
+            }
+            dashboard = l.dashboard(run, s)
+            if "block" not in dashboard["decision"]:
+                base = forecast_base(dashboard)
+                for saved in public["plans"]:
+                    if (
+                        saved["base"] != base
+                        or saved["asof"] != s["day"]
+                        or saved["version"] != s["version"]
+                    ):
+                        saved["live"] = projection(base, saved["plan"])
+            return dict(
+                **public,
+                **dashboard,
+                user=user,
+                csrf=key,
+                rev=rev,
+                mfa=bool(s["members"].get(user, {}).get("otp")),
+            )
+        check(key == csrf, "Session changed. Reload.")
+        if op == "logout":
+            run("delete from sessions where token=?", cookie)
+            r = JSONResponse({})
+            r.delete_cookie(cookie_name)
+            return r
+        check(p.get("rev") == rev, "Another edit was saved. Reload before continuing.")
+        if op in ("export", "invite", "mfa") and not demo:
+            throttle()
+            verify(s, user, p)
+            attempts.pop()
+        if op == "calendar":
+            return l.calendar(run, s, p["month"])
+        if op == "spendDay":
+            day = p["day"]
+            check(str(date.fromisoformat(day)) == day <= s["day"])
+            return dict(
+                rows=run(
+                    "select memo,-cash,currency from journal where day=? and kind in ('Spend','Interest') and batch not in (select original from reversals union all select correction from reversals) order by cash limit 100",
+                    day,
+                ).fetchall()
+            )
+        if op == "invite":
+            check(user == "Owner" and "Partner" not in s["members"])
+            t = secrets.token_urlsafe()
+            s["invite"] = [hashkey(t), now() + 900]
+            l.save(run, rev, s)
+            return dict(token=t)
+        if op == "mfa":
+            check(
+                not demo
+                and pyotp.TOTP(p["secret"]).verify(p["newcode"])
+                and len(p["secret"]) == 32
+            )
+            s["members"][user]["otp"] = p["secret"]
+            run("delete from sessions where member=?", user)
+        elif op == "secret":
+            return dict(secret=pyotp.random_base32())
+        elif op in ("entries", "export"):
+            if op == "export" and not demo:
+                l.save(run, rev, s)
+            rows = run(
+                "select day,memo,cash,kind,currency,source,batch,external_id from journal order by day desc,seq "
+                + ("limit 100" if op == "entries" else "")
+            ).fetchall()
+            if op == "entries":
+                return dict(rows=rows)
+            out = io.StringIO()
+            w = csv.writer(out)
+            w.writerow(
+                [
+                    "day",
+                    "memo",
+                    "cents",
+                    "kind",
+                    "currency",
+                    "source",
+                    "batch",
+                    "external_id",
+                ]
+            )
+            for row in rows:
+                w.writerow(
+                    [
+                        "'" + x
+                        if isinstance(x, str)
+                        and x.lstrip().startswith(("=", "+", "-", "@"))
+                        else x
+                        for x in row
+                    ]
+                )
+            return dict(csv=out.getvalue())
+        elif op == "sample":
+            return dict(file=l.demo_csv().decode())
+        elif op == "account":
+            l.account(
+                s,
+                p["name"],
+                p["currency"],
+                p["opening"],
+                p["start"],
+                p["owner"],
+                p["kind"],
+            )
+        elif op == "fx":
+            check(type(p["fx"]) is int and 0 < p["fx"] < 10**9)
+            s.update(fx=p["fx"], fxDate=s["day"])
+        elif op == "stale":
+            a = l.get(s["accounts"], p["id"])
+            check(not a.get("closed"))
+            a["stale"] = True
+        elif op in ["discover", "preview", "confirm", "inspect"]:
+            check(
+                isinstance(p["mapping"], dict)
+                and all(
+                    k in ["date", "description", "amount", "currency", "category", "id"]
+                    and isinstance(v, str)
+                    and len(v) <= 100
+                    for k, v in p["mapping"].items()
+                )
+            )
+            if op in ("preview", "discover"):
+                with tempfile.TemporaryDirectory() as tmp:
+                    result = subprocess.run(
+                        [sys.executable, "-I", str(l.ROOT / "parser.py")],
+                        input=json.dumps(dict(file=p["file"], mapping=p["mapping"])),
+                        text=True,
+                        stdout=subprocess.PIPE,
+                        stderr=subprocess.DEVNULL,
+                        cwd=tmp,
+                        env={},
+                        timeout=7,
+                    )
+                    check(
+                        result.returncode == 0,
+                        "Unsupported format. Check mapping, ISO dates and decimal amounts.",
+                    )
+                    data = json.loads(result.stdout)
+                    rows, info = data["rows"], data["info"]
+                    institution = info.get("institution", "")
+                    number = info.pop("account_id", "")
+                    source = ""
+                    if (
+                        institution
+                        and len(number) > 4
+                        and not any(ch in number for ch in "*•")
+                        and not number.casefold().startswith("xx")
+                        and "xxxx" not in number.lower()
+                    ):
+                        source = hashkey(json.dumps([institution.casefold(), number]))
+                    if op == "discover":
+                        currency = rows[0][4]
+                        check(
+                            currency in ("USD", "INR"),
+                            "Use one supported currency per file",
+                        )
+                        match = next(
+                            (
+                                x
+                                for x in s["accounts"]
+                                if source and x.get("source") == source
+                            ),
+                            None,
+                        )
+                        check(
+                            not match or match["currency"] == currency,
+                            "Currency differs from the linked account",
+                        )
+                        return dict(
+                            rows=rows,
+                            info=info,
+                            source=source,
+                            match=match["id"] if match else "",
+                            currency=currency,
+                        )
+                    a = l.get(s["accounts"], p["id"])
+                    check(
+                        not source or a.get("source") == source,
+                        "Use statement discovery to link this account",
+                    )
+                    return dict(
+                        rows=rows,
+                        **l.inspect(run, a, rows, p["start"], p["end"], p["closing"]),
+                    )
+            created = not p["id"]
+            if created:
+                new = p["new"]
+                check(
+                    new["owner"]
+                    in (
+                        ["Shared", "Alex", "Sam"]
+                        if demo
+                        else ["Shared", "Owner", "Partner"]
+                    )
+                )
+                a = l.account(
+                    s,
+                    new["name"].strip(),
+                    new["currency"],
+                    new["opening"],
+                    p["start"],
+                    new["owner"],
+                    new["kind"],
+                )
+            else:
+                a = l.get(s["accounts"], p["id"])
+            if p.get("statementOpening") is not None:
+                opening = p["statementOpening"]
+                check(type(opening) is int and abs(opening) < 10**12)
+                if p["end"] < a["start"]:
+                    if op == "confirm":
+                        check(
+                            opening + sum(row[2] for row in p["rows"]) == a["opening"],
+                            "Older statement does not reconcile to the next opening balance",
+                        )
+                elif not a["through"] or p["start"] > a["through"]:
+                    check(
+                        opening == a["balance"],
+                        "Opening balance does not match this account",
+                    )
+            if op == "inspect":
+                return l.inspect(run, a, p["rows"], p["start"], p["end"], p["closing"])
+            for flag in ("opened", "closed", "duplicates"):
+                check(type(p.get(flag, False)) is bool)
+            l.confirm(
+                run,
+                s,
+                a,
+                p["rows"],
+                p["start"],
+                p["end"],
+                p["closing"],
+                p["duplicates"],
+                p["mapping"],
+                created=created,
+                source=p.get("source", ""),
+                opened=p.get("opened", False),
+                closed=p.get("closed", False),
+            )
+            l.save(run, rev, s)
+            return dict(id=a["id"])
+        elif op == "undo":
+            l.undo(run, s, p["id"])
+        elif op == "credit":
+            for k in ["limit", "owed"]:
+                check(type(p[k]) is int and 0 <= p[k] < 10**12)
+            s["credit"] = dict(limit=p["limit"], owed=p["owed"], day=s["day"])
+        elif op == "model":
+            return calculate(s, run, p["plan"], True)
+        elif op == "plan":
+            check(len(s["plans"]) < 12)
+            s["plans"].append(calculate(s, run, p["plan"]))
+        elif op == "remove":
+            s["plans"].remove(l.get(s["plans"], p["id"]))
+        elif op == "comment":
+            check(isinstance(p["text"], str) and 0 < len(p["text"]) <= 400)
+            s["notes"].append(dict(user=user, text=p["text"], day=s["day"]))
+        elif op in ("propose", "trial"):
+            validate(p["policy"], s["day"])
+            if op == "trial":
+                check(demo)
+                s["policy"] = p["policy"]
+                s["version"] += 1
+                s["proposal"] = None
+            else:
+                s["proposal"] = dict(policy=p["policy"], votes={user: "Accept"})
+        elif op == "vote":
+            q = s["proposal"]
+            check(p["vote"] in ["Accept", "Defer", "Reject"])
+            q["votes"][user] = p["vote"]
+            if list(q["votes"].values()).count("Accept") == 2:
+                validate(q["policy"], s["day"])
+                s["policy"] = q["policy"]
+                s["version"] += 1
+                s["proposal"] = None
+                s["notes"].append(
+                    dict(
+                        user="Both",
+                        day=s["day"],
+                        text="Approved policy " + str(s["version"]),
+                        policy=s["policy"],
+                    )
+                )
+        elif op == "review":
+            s["review"][user] = dict(
+                day=s["day"],
+                batches=len(s["batches"]),
+                decision=l.dashboard(run, s)["decision"],
+            )
+        else:
+            raise ValueError()
+        l.save(run, rev, s)
+        return {}
+
+
+@app.post("/api")
+async def api(request: Request):
+    body = bytearray()
+    async for chunk in request.stream():
+        body.extend(chunk)
+        if len(body) > 3000000:
+            return JSONResponse(dict(error="Maximum request 3 MB"), 413)
+    try:
+        return await run_in_threadpool(
+            execute,
+            json.loads(body),
+            hashkey(request.cookies.get(cookie_name, "")),
+            request.headers.get("x-csrf"),
+        )
+    except Exception as e:
+        msg = str(e) if type(e) is ValueError and e.__traceback__ and safe(e) else ""
+        return JSONResponse(
+            dict(error=msg or "Request declined. Check inputs or sign in again."), 400
+        )
+
+
+def safe(e):
+    tb = e.__traceback__
+    while tb.tb_next:
+        tb = tb.tb_next
+    return tb.tb_frame.f_code is check.__code__
