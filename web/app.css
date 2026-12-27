@@ -1110,3 +1110,46 @@ label.dial input[type="number"] {
     width: 15px;
   }
 }
+.statement-inputs {
+  border: 0;
+  min-width: 0;
+  padding: 0;
+  margin: 0;
+}
+.instrument {
+  margin-top: 1.25rem;
+  padding-top: 1rem;
+  border-top: 1px solid #dbe8e4;
+  min-width: 0;
+}
+.instrument em,
+.statement-inputs em {
+  display: block;
+}
+.schedule {
+  overflow: auto;
+  max-height: 22rem;
+  max-width: 100%;
+  font-variant-numeric: tabular-nums;
+}
+.schedule table {
+  width: 100%;
+  border-collapse: collapse;
+  white-space: nowrap;
+}
+.schedule th,
+.schedule td {
+  text-align: right;
+  padding: 0.6rem;
+  border-bottom: 1px solid #dbe8e4;
+  font-size: 0.84rem;
+}
+.schedule th:first-child {
+  text-align: left;
+}
+.schedule thead th {
+  position: sticky;
+  top: 0;
+  background: #eef7f4;
+  color: #184d43;
+}

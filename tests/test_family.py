@@ -275,3 +275,298 @@ def test_account_boundaries(db):
         d = l.dashboard(run, s)
         assert d["family"]["totals"]["investments"] == 66
         assert d["cash"] == 1200000 and d["months"][0]["amounts"][0] == 1000000
+
+
+def test_holdings_end_to_end(db):
+    c = client()
+    send(c, "login", user="Alex")
+    s = send(c, "state").json()
+    raw = b"""category,currency,institution,account_id,account_name,owner,kind,start,end,opening,closing,symbol,quantity,price,cost_basis
+Holding,USD,Test,ABC123,Broker,Sam,Investment,2026-06-01,2026-06-18,130,130,FUND,1.25,100,90
+Holding,USD,Test,ABC123,Broker,Sam,Investment,2026-06-01,2026-06-18,130,130,CASH,5,1,"""
+    data = send(
+        c, "discover", s, file=base64.b64encode(raw).decode(), mapping={}
+    ).json()
+    assert data["rows"] == [] and data["currency"] == "USD"
+    info = data["info"]
+    args = dict(
+        id="",
+        new=dict(
+            name="Broker", kind="Investment", owner="Sam", currency="USD", opening=13000
+        ),
+        holdings=info["holdings"],
+        rows=[],
+        terms={},
+        source=data["source"],
+        mapping={},
+        duplicates=False,
+        start=info["start"],
+        end=info["end"],
+        closing=13000,
+    )
+    preview = send(c, "inspect", s, **args).json()
+    assert preview["holdings"][0]["value"] == 12500
+    assert send(c, "state").json() == s
+    # Recheck the raw position inputs even if the client sends a forged value.
+    info["holdings"][0].update(price="110", value=12500)
+    assert not send(c, "confirm", s, **args).is_success
+    assert send(c, "state").json() == s
+    info["holdings"][0]["price"] = "100"
+    args["id"] = send(c, "confirm", s, **args).json()["id"]
+    current = send(c, "state").json()
+    assert current["family"]["base"][1] == 13000 and current["cash"] == s["cash"]
+    assert current["family"]["owners"]["Sam"]["investments"] == 13000
+    assert current["accounts"][-1]["holdings"][0]["basis"] == 9000
+    args.update(
+        holdings=[dict(symbol="SECOND", quantity="2.5", price="60")],
+        closing=15000,
+        rows=[[s["day"], "Market", 2000, "Market", "USD", "change"]],
+    )
+    assert send(c, "confirm", current, **args).is_success
+    updated = send(c, "state").json()
+    assert updated["family"]["totals"]["net"] == s["cash"] + 15000
+    assert updated["family"]["base"][1] == 15000
+    assert [x["symbol"] for x in updated["accounts"][-1]["holdings"]] == ["SECOND"]
+    assert send(c, "undo", updated, id=updated["batches"][-1]["id"]).is_success
+    restored = send(c, "state").json()
+    assert restored["accounts"] == current["accounts"]
+    assert restored["family"] == current["family"]
+
+
+def test_fixed_installments(db):
+    from engine import debt_schedule
+
+    with l.transaction() as run:
+        _, s = l.read(run)
+        loan = add(
+            run,
+            s,
+            "Mortgage",
+            -100000,
+            [],
+            terms=dict(apr="12", months=2, due="2026-06-30", payment=51000),
+        )
+        assert loan["schedule"] == [
+            dict(
+                day="2026-06-30",
+                payment=51000,
+                principal=50000,
+                interest=1000,
+                balance=50000,
+            ),
+            dict(
+                day="2026-07-30",
+                payment=50500,
+                principal=50000,
+                interest=500,
+                balance=0,
+            ),
+        ]
+        f = l.dashboard(run, s)["family"]
+        assert f["expected"] == 999000
+        assert list(debt_schedule(f["base"]))[:3] == [
+            (50000, -51000),
+            (0, -50500),
+            (0, 0),
+        ]
+        plan = dict(
+            rate=0, fees=0, tax=0, inflation=0, extra=0, goal=0, floor=0, changes=[]
+        )
+        assert project(f["base"], plan)["years"][0][0] == 5898500
+        s["day"] = "2026-06-30"
+        l.confirm(
+            run,
+            s,
+            loan,
+            [
+                [s["day"], "Payment", 61000, "Transfer", "USD", "1"],
+                [s["day"], "Interest", -1000, "Interest", "USD", "2"],
+            ],
+            "2026-06-19",
+            s["day"],
+            -40000,
+        )
+        assert loan["schedule"] == [
+            dict(
+                day="2026-07-30",
+                interest=400,
+                principal=40000,
+                balance=0,
+                payment=40400,
+            )
+        ]
+        l.undo(run, s, s["batches"][-1]["id"])
+        assert loan["balance"] == -100000 and len(loan["schedule"]) == 2
+
+
+def test_contract_replaces_observed_loan(db):
+    with l.transaction() as run:
+        _, s = l.read(run)
+        day = "2026-06-09"
+        add(run, s, "Savings", 100000, [(day, "Payment", -30000, "Transfer")])
+        add(
+            run,
+            s,
+            "Loan",
+            -120000,
+            [
+                (day, "Payment", 30000, "Transfer"),
+                (day, "Interest", -10000, "Interest"),
+            ],
+            terms=dict(apr="0", months=4, due="2026-07-09"),
+        )
+        d = l.dashboard(run, s)
+        base = d["family"]["base"]
+        assert base[2] == 200000 and base[5] == []
+        assert base[6] == [[25000, 25000]] * 4
+        assert d["family"]["expected"] == 1095000
+        assert d["months"][0]["amounts"][4] == 170000
+
+
+def test_lender_import(db):
+    c = client()
+    send(c, "login", user="Alex")
+    s = send(c, "state").json()
+    raw = b"""date,category,amount,currency,institution,account_id,kind,opening,closing,start,end,principal,interest
+2026-06-20,Installment,10,USD,Test,LOAN01,Loan,-100,-100,2026-06-01,2026-06-18,0,10
+2026-07-01,Installment,105,USD,Test,LOAN01,Loan,-100,-100,2026-06-01,2026-06-18,100,5"""
+    data = send(
+        c, "discover", s, file=base64.b64encode(raw).decode(), mapping={}
+    ).json()
+    info = data["info"]
+    args = dict(
+        id="",
+        new=dict(name="Car", kind="Loan", owner="Alex", currency="USD", opening=-10000),
+        installments=info["installments"],
+        rows=data["rows"],
+        source=data["source"],
+        mapping={},
+        duplicates=False,
+        start=info["start"],
+        end=info["end"],
+        closing=-10000,
+    )
+    assert send(c, "confirm", s, **args).is_success
+    after = send(c, "state").json()
+    f = after["family"]
+    assert f["base"][6] == [[11500, 10000]]
+    assert f["expected"] == 1038500
+    assert after["months"] == s["months"] and after["cash"] == s["cash"]
+    assert len(f["estimates"]) == 2
+    assert send(c, "undo", after, id=after["batches"][-1]["id"]).is_success
+    assert send(c, "state").json()["family"] == s["family"]
+
+
+def test_instrument_validation():
+    from instruments import fixed_table, holdings, lender_table
+
+    end = "2028-01-01"
+    _, rows = fixed_table(dict(due="2028-01-31", apr="0", months=3), 10000, end)
+    assert [x["day"] for x in rows] == ["2028-01-31", "2028-02-29", "2028-03-31"]
+    assert [x["payment"] for x in rows] == [3333, 3333, 3334]
+    with pytest.raises(ValueError):
+        fixed_table(dict(due="2028-01-31", apr="12", months=3, payment=100), 10000, end)
+    with pytest.raises(ValueError):
+        lender_table(rows[:-1], 10000, end)
+    with pytest.raises(ValueError):
+        lender_table(rows[::-1], 10000, end)
+    with pytest.raises(ValueError):
+        holdings(
+            [
+                dict(symbol="abc", quantity="1", price="2"),
+                dict(symbol="ABC", quantity="1", price="2"),
+            ],
+            400,
+        )
+    assert (
+        holdings([dict(symbol="XYZ", quantity="0.5", price="0.01")], 1)[0]["value"] == 1
+    )
+
+
+def test_cross_account_positions_and_fx(db):
+    with l.transaction() as run:
+        _, s = l.read(run)
+        for owner, currency in [("Alex", "USD"), ("Sam", "USD"), ("Shared", "INR")]:
+            a = l.account(s, owner, currency, 5000, "2026-06-01", owner, "Investment")
+            l.confirm(
+                run,
+                s,
+                a,
+                [],
+                a["start"],
+                s["day"],
+                5000,
+                positions=[
+                    dict(symbol="Demo", quantity="1.25", price="40", basis=3000)
+                ],
+            )
+        s.update(fx=12000, fxDate=s["day"])
+        f = l.dashboard(run, s)["family"]
+        assert f["totals"]["investments"] == 10060
+        assert len(f["combined"]) == 1
+        combined = f["combined"][0]
+        assert (
+            combined["value"] == 10000
+            and combined["quantity"] == "2.50"
+            and combined["basis"] == 6000
+        )
+        loan = l.account(s, "Auto", "INR", -10000, "2026-06-01", kind="Loan")
+        l.confirm(
+            run,
+            s,
+            loan,
+            [],
+            loan["start"],
+            s["day"],
+            -10000,
+            terms=dict(apr="0", months=3, due="2026-07-01"),
+        )
+        f = l.dashboard(run, s)["family"]
+        assert sum(x[1] for x in f["base"][6]) == f["totals"]["debt"] == 120
+
+
+def test_contract_change_refreshes_saved_comparison(db):
+    c = client()
+    send(c, "login", user="Alex")
+    s = send(c, "state").json()
+    args = dict(
+        id="",
+        new=dict(
+            name="Loan", kind="Loan", owner="Shared", currency="USD", opening=-100000
+        ),
+        terms=dict(apr="0", months=12, due="2026-07-01"),
+        mapping={},
+        rows=[],
+        duplicates=False,
+        start="2026-06-01",
+        end=s["day"],
+        closing=-100000,
+    )
+    args["id"] = send(c, "confirm", s, **args).json()["id"]
+    state = send(c, "state").json()
+    plan = dict(
+        name="Compare",
+        rate=0,
+        fees=0,
+        tax=0,
+        inflation=0,
+        extra=0,
+        goal=0,
+        floor=0,
+        changes=[],
+        vol=0,
+    )
+    assert send(c, "plan", state, plan=plan).is_success
+    saved = send(c, "state").json()
+    args["terms"]["apr"] = "12"
+    assert send(c, "confirm", saved, **args).is_success
+    revised = send(c, "state").json()
+    comparison = revised["plans"][0]
+    assert (
+        comparison["live"]["result"]["years"][0][0]
+        < comparison["result"]["years"][0][0]
+    )
+    assert revised["family"]["expected"] < saved["family"]["expected"]
+    assert send(c, "undo", revised, id=revised["batches"][-1]["id"]).is_success
+    restored = send(c, "state").json()
+    assert restored["plans"] == saved["plans"] and restored["family"] == saved["family"]

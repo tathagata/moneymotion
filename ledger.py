@@ -8,6 +8,7 @@ from decimal import Decimal
 from pathlib import Path
 
 import family
+import instruments
 from engine import allocation, check, decide, period, rounded
 from parser import parse
 
@@ -184,6 +185,8 @@ def confirm(
     source="",
     created=False,
     terms=None,
+    positions=None,
+    installments=None,
 ):
     check(end <= s["day"])
     backfill = end < a["start"]
@@ -213,8 +216,16 @@ def confirm(
         a["kind"] != family.INVESTMENT or edge >= 0,
         "Investment value must be nonnegative",
     )
+    terms = {} if terms is None else terms
+    detail = instruments.details(a, end, closing, terms, positions, installments)
     if not backfill:
-        family.update_terms(a, {} if terms is None else terms, end)
+        if "schedule" in detail:
+            first = detail["schedule"][0]
+            terms = dict(payment=first["payment"], due=first["day"])
+        family.update_terms(a, terms, end)
+        for key in ("holdings", "schedule", "contract"):
+            a.pop(key, None)
+        a.update(detail)
     if rows:
         run("select 1").executemany(
             (
@@ -235,6 +246,7 @@ def confirm(
             end=end,
             count=len(rows),
             previous=previous,
+            historical=detail if backfill else None,
             created=created,
             accountName=a["name"],
             undone=False,
@@ -477,7 +489,12 @@ def dashboard(run, s):
     recurring, estimates, adjustment = (
         family.predict(run, s, usd) if not missing else ([], [], 0)
     )
-    graph.update(links=family.links(run, s), recurring=recurring, estimates=estimates)
+    graph.update(
+        links=family.links(run, s),
+        recurring=recurring,
+        estimates=estimates,
+        combined=instruments.combined_positions(active),
+    )
     policy = s.get("policy")
     state = dict(s)
     if graph["cards"]:
@@ -487,6 +504,7 @@ def dashboard(run, s):
             policy, events=policy["events"] + [e for e in estimates if e["amount"] < 0]
         )
     loans = []
+    observed_contract_cost = 0
     months = []
     for begin, end in [(0, None), (2, None), (11, None), (12, 11), (1, 0)]:
         values = {}
@@ -519,7 +537,12 @@ def dashboard(run, s):
         if begin == 0:
             for a in s["accounts"]:
                 monthly = loan_delta.get(a["id"], 0)
-                if monthly > 0:
+                if a.get("schedule"):
+                    # Replace this month's actual loan allocation with future installments.
+                    observed_contract_cost += max(0, monthly) + loan_interest.get(
+                        a["id"], 0
+                    )
+                elif monthly > 0:
                     loans.append(
                         [
                             -usd(a["balance"], a["currency"]),
@@ -547,10 +570,11 @@ def dashboard(run, s):
         graph["base"] = [
             cash,
             totals["investments"],
-            residual + adjustment,
+            residual + adjustment + observed_contract_cost,
             invest,
             totals["debt"],
             loans,
+            instruments.forecast(s, usd),
         ]
         graph["expected"] = decision["points"][-1][1] + sum(
             e["amount"]

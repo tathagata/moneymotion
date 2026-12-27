@@ -17,6 +17,7 @@ from fastapi import FastAPI, Request
 from fastapi.responses import FileResponse, JSONResponse, Response
 from starlette.concurrency import run_in_threadpool
 
+import instruments
 import ledger as l
 from engine import check, project, simulate, solve
 
@@ -219,7 +220,7 @@ def calculate(s, run, plan, preview=False):
         plan=plan,
         base=base,
         asof=s["day"],
-        engine=2,
+        engine=3,
         seed=42,
         **projection(base, plan),
         simulation=simulate(base, plan),
@@ -251,6 +252,10 @@ def execute(p, cookie, csrf):
                 for k, v in s.items()
                 if k not in ["bootstrap", "invite", "members"]
             }
+            public["batches"] = [
+                {k: v for k, v in b.items() if k not in ("previous", "historical")}
+                for b in s["batches"]
+            ]
             dashboard = l.dashboard(run, s)
             if "block" not in dashboard["decision"]:
                 base = forecast_base(dashboard)
@@ -400,7 +405,9 @@ def execute(p, cookie, csrf):
                     ):
                         source = hashkey(json.dumps([institution.casefold(), number]))
                     if op == "discover":
-                        currency = rows[0][4]
+                        currency = (
+                            data["currency"] if "currency" in data else rows[0][4]
+                        )
                         check(
                             currency in ("USD", "INR"),
                             "Use one supported currency per file",
@@ -423,6 +430,12 @@ def execute(p, cookie, csrf):
                             or match["kind"] == info["kind"],
                             "Account type differs from the linked account",
                         )
+                        if "holdings" in info:
+                            positions = instruments.holdings(
+                                info["holdings"], info.get("closing")
+                            )
+                            info["closing"] = sum(x["value"] for x in positions)
+
                         return dict(
                             rows=rows,
                             info=info,
@@ -476,7 +489,20 @@ def execute(p, cookie, csrf):
                         "Opening balance does not match this account",
                     )
             if op == "inspect":
-                return l.inspect(run, a, p["rows"], p["start"], p["end"], p["closing"])
+                report = l.inspect(
+                    run, a, p["rows"], p["start"], p["end"], p["closing"]
+                )
+                return {
+                    **report,
+                    **instruments.details(
+                        a,
+                        p["end"],
+                        p["closing"],
+                        p.get("terms", {}),
+                        p.get("holdings"),
+                        p.get("installments"),
+                    ),
+                }
             for flag in ("opened", "closed", "duplicates"):
                 check(type(p.get(flag, False)) is bool)
             l.confirm(
@@ -491,6 +517,8 @@ def execute(p, cookie, csrf):
                 p["mapping"],
                 created=created,
                 terms=p.get("terms"),
+                positions=p.get("holdings"),
+                installments=p.get("installments"),
                 source=p.get("source", ""),
                 opened=p.get("opened", False),
                 closed=p.get("closed", False),

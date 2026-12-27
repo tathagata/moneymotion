@@ -28,7 +28,26 @@ const debts = ["Credit Card", "Mortgage", "Loan"];
 const accountKinds = [...cashKinds, ...debts, "Investment"];
 type Mix = { cash: number; investments: number; debt: number };
 type EventEstimate = { name: string; source: string; amount: number };
-type Account = {
+type Holding = {
+  symbol: string;
+  quantity: string;
+  price: string;
+  basis: number | null;
+  value: number;
+};
+type Installment = {
+  day: string;
+  payment: number;
+  principal: number;
+  interest: number;
+  balance: number;
+};
+type Detail = {
+  holdings?: Holding[];
+  schedule?: Installment[];
+  contract?: { apr: string };
+};
+type Account = Detail & {
   limit?: number;
   payment?: number;
   due?: string;
@@ -66,9 +85,14 @@ type Result = { years: number[][]; hit: number | null; breach: number | null };
 type State = {
   family: {
     totals: (Mix & { net: number }) | null;
+    combined: (Omit<Holding, "price"> & {
+      sources: string[];
+      currency: string;
+    })[];
     current: boolean;
     owners: Record<string, Mix>;
-    base: [number, number, number, number, number, number[][]] | null;
+    base:
+      [number, number, number, number, number, number[][], number[][]] | null;
     expected: number | null;
     cards: boolean;
     credit: { limit: number | null; owed: number; day: string } | null;
@@ -1213,6 +1237,98 @@ function Flow(p: Props) {
     </>
   );
 }
+function PositionList({
+  items,
+  currency,
+}: {
+  items: Holding[];
+  currency: string;
+}) {
+  const value = items.reduce((sum, p) => sum + p.value, 0);
+  return (
+    <div>
+      <h3>Holdings · {items.length}</h3>
+      {items.map((p) => (
+        <Line
+          key={p.symbol}
+          name={
+            <span>
+              {p.symbol}
+              <em>
+                {p.quantity} × {p.price} {currency}
+                {value
+                  ? " · " + ((p.value / value) * 100).toFixed(1) + "%"
+                  : ""}
+              </em>
+              {p.basis != null && (
+                <em>
+                  Cost {fmt(p.basis, currency)} · Gain / loss{" "}
+                  {fmt(p.value - p.basis, currency)}
+                </em>
+              )}
+            </span>
+          }
+          value={fmt(p.value, currency)}
+        />
+      ))}
+      <Line name="Position value" value={fmt(value, currency)} />
+    </div>
+  );
+}
+function PaymentTable({
+  rows,
+  currency,
+  apr,
+}: {
+  rows: Installment[];
+  currency: string;
+  apr?: string;
+}) {
+  const last = rows.at(-1)!;
+  const interest = rows.reduce((sum, p) => sum + p.interest, 0);
+  return (
+    <div>
+      <h3>{apr != null ? apr + "% fixed annual rate" : "Lender schedule"}</h3>
+      <Line
+        name={"Next payment · " + rows[0].day}
+        value={fmt(rows[0].payment, currency)}
+      />
+      <Line name="Remaining interest" value={fmt(interest, currency)} />
+      <Line
+        name={"Final payment · " + last.day}
+        value={fmt(last.payment, currency)}
+      />
+      <details>
+        <summary>Amortization schedule · {rows.length} payments</summary>
+        <div className="schedule">
+          <table>
+            <thead>
+              <tr>
+                {["Due", "Payment", "Principal", "Interest", "Balance"].map(
+                  (x) => (
+                    <th key={x}>{x}</th>
+                  ),
+                )}
+              </tr>
+            </thead>
+            <tbody>
+              {rows.map((r) => (
+                <tr key={r.day}>
+                  <th scope="row">{r.day}</th>
+                  {[r.payment, r.principal, r.interest, r.balance].map(
+                    (v, i) => (
+                      <td key={i}>{fmt(v, currency)}</td>
+                    ),
+                  )}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </details>
+    </div>
+  );
+}
 function FamilyGraph({ s }: { s: State }) {
   const f = s.family,
     t = f.totals;
@@ -1264,6 +1380,48 @@ function FamilyGraph({ s }: { s: State }) {
             </p>
           </>
         )}
+        {f.combined.length > 0 && (
+          <>
+            <h3>Holdings across accounts</h3>
+            {f.combined.map((x) => (
+              <Line
+                key={x.currency + x.symbol}
+                name={
+                  <span>
+                    {x.symbol} · {x.quantity} units
+                    <em>
+                      {x.sources.map((id) => account(id)?.name).join(" · ")}
+                    </em>
+                    {x.basis != null && (
+                      <em>Gain / loss {fmt(x.value - x.basis, x.currency)}</em>
+                    )}
+                  </span>
+                }
+                value={fmt(x.value, x.currency)}
+              />
+            ))}
+          </>
+        )}
+        {s.accounts
+          .filter((a) => !a.closed && (a.holdings || a.schedule))
+          .map((a) => (
+            <section className="instrument" key={a.id}>
+              <h3>
+                {a.owner} · {a.name} · {a.currency}
+              </h3>
+              <p>Statement through {a.through}</p>
+              {a.holdings && (
+                <PositionList items={a.holdings} currency={a.currency} />
+              )}
+              {a.schedule && (
+                <PaymentTable
+                  rows={a.schedule}
+                  currency={a.currency}
+                  apr={a.contract?.apr}
+                />
+              )}
+            </section>
+          ))}
         {f.links.length > 0 && (
           <details>
             <summary>Likely transfers · {f.links.length}</summary>
@@ -1551,6 +1709,11 @@ type Discovery = {
     owner?: string;
     kind?: string;
     status?: string;
+    holdings?: Omit<Holding, "value">[];
+    snapshotOnly?: boolean;
+    installments?: Pick<Installment, "day" | "principal" | "interest">[];
+    apr?: string;
+    months?: number;
     limit?: number;
     payment?: number;
     due?: string;
@@ -1738,14 +1901,18 @@ function Import({
     ],
     kinds = accountKinds;
   const dates = data?.rows.map((r) => r[0]).sort() || [];
+  const initial =
+    info.opening ??
+    (!a && data && !data.rows.length ? info.closing : undefined);
   const [name, rename] = use(info.account_name || info.institution || ""),
     [owner, setOwner] = use(owners.find((x) => x === info.owner) || "Shared"),
-    [kind, setKind] = use(kinds.find((x) => x === info.kind) || "Checking"),
+    [kind, setKind] = use(
+      kinds.find((x) => x === info.kind) ||
+        (info.installments || info.apr ? "Loan" : "Checking"),
+    ),
     [start, from] = use(info.start || dates[0] || a?.through || a?.start || ""),
     [end, to] = use(info.end || dates.at(-1) || s.day),
-    [opening, open] = use(
-      info.opening == null ? "" : String(info.opening / 100),
-    ),
+    [opening, open] = use(initial == null ? "" : String(initial / 100)),
     [closing, close] = use(
       info.closing == null ? "" : String(info.closing / 100),
     ),
@@ -1762,7 +1929,12 @@ function Import({
     [payment, setPayment] = use(
       String((info.payment ?? (!data ? a?.payment : 0) ?? 0) / 100 || ""),
     ),
-    [due, setDue] = use(info.due || (!data && a?.due) || "");
+    [due, setDue] = use(info.due || (!data && a?.due) || ""),
+    [apr, setApr] = use(info.apr ?? ""),
+    [months, setMonths] = use(String(info.months ?? "")),
+    [detail, setDetail] = use<Detail>({});
+  const fixed =
+    (type === "Mortgage" || type === "Loan") && (apr !== "" || months !== "");
   const options =
     type === "Investment"
       ? ["Transfer", "Market", "Other"]
@@ -1791,25 +1963,52 @@ function Import({
     mapping,
     source: data?.source || "",
     new: { name, owner, kind, currency, opening: cents(opening) },
-    terms: debts.includes(type)
-      ? {
-          ...(type === "Credit Card" && limit ? { limit: cents(limit) } : {}),
-          ...(payment || due ? { payment: cents(payment), due } : {}),
-        }
-      : {},
+    holdings: info.holdings,
+    installments: info.installments,
+    terms:
+      debts.includes(type) && !info.installments && (data || !a?.schedule)
+        ? {
+            ...(type === "Credit Card" && limit ? { limit: cents(limit) } : {}),
+            ...(payment ? { payment: cents(payment) } : {}),
+            ...(due ? { due } : {}),
+            ...(fixed ? { apr, months: Number(months) } : {}),
+          }
+        : {},
     statementOpening: a ? info.opening : undefined,
     opened: (!a?.through || backfill) && opened,
     closed: !backfill && closed,
   };
   async function preview() {
+    const entries: Row[] = [...(data?.rows || [])];
+    if (info.snapshotOnly) {
+      const change =
+        args.closing -
+        (backfill
+          ? (info.opening ?? args.closing)
+          : (a?.balance ?? args.new.opening));
+      if (change)
+        entries.push([
+          end,
+          "Statement valuation change",
+          change,
+          "Market",
+          currency,
+          "",
+        ]);
+    }
     const j = data
-      ? await call("inspect", { ...args, rows: data.rows })
+      ? await call("inspect", { ...args, rows: entries })
       : await call("preview", {
           ...args,
           file: btoa((await call("sample")).file),
         });
     if (!j) return;
-    edit((data?.rows || j.rows).map((r: Row) => [...r]));
+    setDetail({
+      holdings: j.holdings,
+      contract: j.contract,
+      schedule: j.schedule,
+    });
+    edit((data ? entries : j.rows).map((r: Row) => [...r]));
     mark(j.warning);
     flag(j.invalid);
     accept(false);
@@ -1826,111 +2025,140 @@ function Import({
           </button>
         </h2>
       )}
-      {!a && (
-        <div className="fields">
-          <Field title="Account name" type="text" v={name} set={rename} />
-          <label>
-            Owner
-            <select value={owner} onChange={(e) => setOwner(e.target.value)}>
-              {owners.map((x) => (
-                <option key={x}>{x}</option>
-              ))}
-            </select>
-          </label>
-          <label>
-            Type
-            <select value={kind} onChange={(e) => setKind(e.target.value)}>
-              {kinds.map((x) => (
-                <option key={x}>{x}</option>
-              ))}
-            </select>
-          </label>
-          <Field title="Opening balance" v={opening} set={open} />
-        </div>
-      )}
-      {debts.includes(type) && (
-        <>
-          <p>
-            Enter negative balances for debt. Use Transfer on both sides of a
-            payment, positive here and negative in cash. Record interest
-            separately as negative.
-          </p>
-          {!backfill && (
-            <div className="fields">
-              {type === "Credit Card" && (
+      <fieldset className="statement-inputs" disabled={!!rows && !!data}>
+        {!a && (
+          <div className="fields">
+            <Field title="Account name" type="text" v={name} set={rename} />
+            <label>
+              Owner
+              <select value={owner} onChange={(e) => setOwner(e.target.value)}>
+                {owners.map((x) => (
+                  <option key={x}>{x}</option>
+                ))}
+              </select>
+            </label>
+            <label>
+              Type
+              <select value={kind} onChange={(e) => setKind(e.target.value)}>
+                {kinds.map((x) => (
+                  <option key={x}>{x}</option>
+                ))}
+              </select>
+            </label>
+            <Field title="Opening balance" v={opening} set={open} />
+          </div>
+        )}
+        {debts.includes(type) && (
+          <>
+            <p>
+              Enter negative balances for debt. Use Transfer on both sides of a
+              payment, positive here and negative in cash. Record interest
+              separately as negative.
+            </p>
+            {info.installments && (
+              <p>
+                {info.installments.length} lender installments · future payments
+                only
+              </p>
+            )}
+            {!info.installments && !backfill && (data || !a?.schedule) && (
+              <div className="fields">
+                {type !== "Credit Card" && data && (
+                  <>
+                    <Field title="Fixed annual rate %" v={apr} set={setApr} />
+                    <Field
+                      title="Remaining months"
+                      v={months}
+                      set={setMonths}
+                    />
+                  </>
+                )}
+                {type === "Credit Card" && (
+                  <Field
+                    title="Credit limit (optional)"
+                    v={limit}
+                    set={setLimit}
+                  />
+                )}
                 <Field
-                  title="Credit limit (optional)"
-                  v={limit}
-                  set={setLimit}
+                  title="Next payment (optional)"
+                  v={payment}
+                  set={setPayment}
                 />
-              )}
-              <Field
-                title="Next payment (optional)"
-                v={payment}
-                set={setPayment}
-              />
-              <Field title="Payment due" v={due} set={setDue} type="date" />
-            </div>
-          )}
-        </>
-      )}
-      {type === "Investment" && (
-        <p>
-          Use total market value for balances, Transfer for deposits and
-          withdrawals, and Market for valuation changes. Record the matching
-          cash transfer.
-        </p>
-      )}
-      {a && (
-        <p>
-          {backfill
-            ? "Must close at " + fmt(a.opening, currency)
-            : "Starting balance " + fmt(a.balance, currency)}
-        </p>
-      )}
-      {a && info.owner && info.owner !== a.owner && (
-        <p role="alert">
-          Statement owner {info.owner} differs from {a.owner}. Check the
-          destination before confirming.
-        </p>
-      )}
-      {a && a.closed && (
-        <p>
-          Closed {a.closed}. Only earlier history can be added. Undo the final
-          statement to correct a closure.
-        </p>
-      )}
-      {data && (
-        <p>
-          {data.rows.length} entries · Verify the full statement dates and
-          balances. Missing dates default to the first and last transaction.
-        </p>
-      )}
-      <div className="fields">
-        <Field title="From" v={start} set={from} type="date" />
-        <Field title="Through" v={end} set={to} type="date" />
-        <Field title="Closing balance" v={closing} set={close} />
-      </div>
-      {(!a?.through || backfill) && (
-        <label>
-          <input
-            type="checkbox"
-            checked={opened}
-            onChange={(e) => setOpened(e.target.checked)}
-          />{" "}
-          Account opened on the first day shown
-        </label>
-      )}
-      {!backfill && (
-        <label>
-          <input
-            type="checkbox"
-            checked={closed}
-            onChange={(e) => setClosed(e.target.checked)}
-          />{" "}
-          Final statement · close account at zero
-        </label>
-      )}
+                <Field title="Payment due" v={due} set={setDue} type="date" />
+              </div>
+            )}
+          </>
+        )}
+        {type === "Investment" && (
+          <p>
+            Use total market value for balances, Transfer for deposits and
+            withdrawals, and Market for valuation changes. Record the matching
+            cash transfer.
+          </p>
+        )}
+        {a && (
+          <p>
+            {backfill
+              ? "Must close at " + fmt(a.opening, currency)
+              : "Starting balance " + fmt(a.balance, currency)}
+          </p>
+        )}
+        {a && info.owner && info.owner !== a.owner && (
+          <p role="alert">
+            Statement owner {info.owner} differs from {a.owner}. Check the
+            destination before confirming.
+          </p>
+        )}
+        {a && a.closed && (
+          <p>
+            Closed {a.closed}. Only earlier history can be added. Undo the final
+            statement to correct a closure.
+          </p>
+        )}
+        {data && (
+          <p>
+            {data.rows.length} entries · Verify the full statement dates and
+            balances. Missing dates default to the first and last transaction.
+          </p>
+        )}
+        <div className="fields">
+          <Field title="From" v={start} set={from} type="date" />
+          <Field title="Through" v={end} set={to} type="date" />
+          <Field title="Closing balance" v={closing} set={close} />
+        </div>
+        {(!a?.through || backfill) && (
+          <label>
+            <input
+              type="checkbox"
+              checked={opened}
+              onChange={(e) => setOpened(e.target.checked)}
+            />{" "}
+            Account opened on the first day shown
+          </label>
+        )}
+        {!backfill && (
+          <label>
+            <input
+              type="checkbox"
+              checked={closed}
+              onChange={(e) => setClosed(e.target.checked)}
+            />{" "}
+            Final statement · close account at zero
+          </label>
+        )}
+        {info.snapshotOnly && (
+          <p>
+            Holdings snapshot · any change from the starting value is proposed
+            as Market. Include separate transfers in the file if money moved.
+          </p>
+        )}
+        {a?.holdings && data && !info.holdings && end > a.through && (
+          <p>
+            This statement has no positions. Only the total will be current.
+          </p>
+        )}
+      </fieldset>
       {!rows ? (
         <>
           {data ? (
@@ -1956,6 +2184,16 @@ function Import({
         </>
       ) : (
         <>
+          {detail.holdings && (
+            <PositionList items={detail.holdings} currency={currency} />
+          )}
+          {detail.schedule && (
+            <PaymentTable
+              rows={detail.schedule}
+              currency={currency}
+              apr={detail.contract?.apr}
+            />
+          )}
           {rows.map((r, n) => (
             <div className="line" key={n}>
               <span>
@@ -2294,7 +2532,8 @@ function Lab({ s, call, go }: Props) {
     };
   }, [encoded, s.rev]);
   const monthly =
-    (s.family.base?.[2] || 0) +
+    (s.family.base?.[2] || 0) -
+    (s.family.base?.[6]?.[0]?.[0] || 0) +
     effect -
     plan.extra +
     draft.changes.reduce((sum, e) => sum + (e.start === 1 ? e.amount : 0), 0);
@@ -2393,8 +2632,8 @@ function Lab({ s, call, go }: Props) {
               />
               <p>
                 Stress test applies the preset cost today, before any savings or
-                custom changes. The long-term model repeats monthly cash flow
-                separately.
+                custom changes. Long-term projections use the loan schedules in
+                Wealth.
               </p>
             </div>
             <div className="projection">
@@ -2441,6 +2680,8 @@ function Lab({ s, call, go }: Props) {
             <p>
               Starts with tracked cash, investments and debt. Repeats this
               month’s contributions and residual adjusted for detected patterns.
+              Scheduled loans use dated payments instead of repeating posted
+              payments. The selected investment return applies across holdings.
               Positive changes add cash. Negative changes spend it.
             </p>
             <div className="fields">

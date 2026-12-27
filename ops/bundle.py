@@ -5,7 +5,7 @@ from zipfile import ZIP_DEFLATED, ZipFile
 
 files = (
     """.dockerignore .gitignore Dockerfile Makefile README.md SECURITY.md
-api.py benchmark.py compose.yaml engine.py family.py ledger.py package-lock.json package.json
+api.py benchmark.py compose.yaml engine.py family.py instruments.py ledger.py package-lock.json package.json
 phone.py parser.py pyproject.toml recovery.py rehearsal.py schema.sql start.py tsconfig.json uv.lock
 web/index.html web/app.tsx web/app.css web/style.d.ts tests/browser.mjs tests/smoke.mjs tests/test_system.py tests/test_family.py
 mcp_report.py tests/test_mcp_report.py mcp/package.json mcp/package-lock.json mcp/server.js mcp/card.html mcp/card.js mcp/format.js mcp/test.js mcp/config.js

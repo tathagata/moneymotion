@@ -188,6 +188,39 @@ try {
   await see("2026-06-26 · Travel");
   assert(await p.evaluate(() => document.documentElement.scrollWidth <= 375));
   await click("Statements");
+  async function importDetails(name, csv, text) {
+    await p.locator("input[type=file]").setInputFiles({
+      name: name + ".csv",
+      mimeType: "text/csv",
+      buffer: Buffer.from(csv),
+    });
+    await click("Review entries");
+    await see(text);
+    await click("Confirm statement");
+    await p.locator("input[type=file]").waitFor({ state: "attached" });
+  }
+  await importDetails(
+    "positions",
+    `category,currency,institution,account_id,account_name,owner,kind,start,end,symbol,quantity,price,cost_basis
+Holding,USD,Bank,456789,Index fund,Alex,Investment,2026-06-18,2026-06-18,DEMO,10.5,100,980
+Holding,USD,Bank,456789,Index fund,Alex,Investment,2026-06-18,2026-06-18,CASH,50,1,`,
+    "Holdings · 2",
+  );
+  await importDetails(
+    "terms",
+    `category,currency,institution,account_id,account_name,owner,kind,start,end,opening,closing,due,apr,remaining_months,payment
+Balance,USD,Bank,987654,Auto,Sam,Loan,2026-06-01,2026-06-18,-1000,-1000,2026-06-30,12,2,510`,
+    "12% fixed annual rate",
+  );
+  await click("Wealth");
+  await see("$12,620");
+  await see("Holdings · 2");
+  await see("Cost $980 · Gain / loss $70");
+  await see("2026-06-30 · Auto");
+  await p.getByText("Amortization schedule · 2 payments").click();
+  await p.locator("tbody").getByText("$505").first().waitFor();
+  assert(await p.evaluate(() => document.documentElement.scrollWidth <= 375));
+  await click("Statements");
   await click("Mark stale");
   await p.getByText(/Through .*Reconcile$/).waitFor();
   await click("Today");

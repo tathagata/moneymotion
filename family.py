@@ -204,7 +204,19 @@ def predict(run, s, usd):
                 )
                 d = advance(d, cadence, anchor)
     for a in active.values():
-        if a.get("due") and a["balance"] < 0:
+        if a.get("schedule"):
+            for i, row in enumerate(a["schedule"]):
+                if i and date.fromisoformat(row["day"]) > today + timedelta(days=30):
+                    break
+                scheduled.append(
+                    dict(
+                        name=a["name"],
+                        day=row["day"],
+                        amount=-usd(row["payment"], a["currency"]),
+                        source=a["id"],
+                    )
+                )
+        elif a.get("due") and a["balance"] < 0:
             scheduled.append(
                 dict(
                     name=a["name"],

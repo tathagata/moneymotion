@@ -81,7 +81,14 @@ def statement(raw, mapping):
         return [d, m, money(a), k or "Review", c, i]
 
     rows = []
-    for r in reader:
+    positions = []
+    schedule = []
+    currencies = set()
+    balance_only = False
+    for n, r in enumerate(reader):
+        if n >= 10000 or None in r:
+            raise ValueError()
+        currencies.add(r.get(mapping.get("currency", "currency"), "").strip())
         details = {
             k: (r.get(k) or "").strip()
             for k in (
@@ -98,19 +105,74 @@ def statement(raw, mapping):
                 "limit",
                 "payment",
                 "due",
+                "apr",
+                "remaining_months",
             )
         }
-        if rows and details != info:
+        if n and details != info:
             raise ValueError()
         info = details
-        rows.append(row(r))
-    if not rows:
+        category = r.get(mapping.get("category", "category"), "").strip()
+        amount = r.get(mapping.get("amount", "amount"), "").strip()
+        if category == "Holding":
+            basis = r.get("cost_basis", "").strip()
+            if amount:
+                raise ValueError()
+            positions.append(
+                dict(
+                    symbol=r["symbol"].strip(),
+                    quantity=r["quantity"].strip(),
+                    price=r["price"].strip(),
+                    basis=money(basis) if basis else None,
+                )
+            )
+        elif category == "Installment":
+            principal = money(r["principal"].strip())
+            interest = money(r["interest"].strip())
+            if amount and money(amount) != principal + interest:
+                raise ValueError()
+            schedule.append(
+                dict(
+                    day=r[mapping.get("date", "date")].strip(),
+                    principal=principal,
+                    interest=interest,
+                )
+            )
+        elif category == "Balance":
+            balance_only = True
+            if amount or n:
+                raise ValueError()
+        else:
+            rows.append(row(r))
+    if len(currencies) != 1:
         raise ValueError()
-    return describe(rows, info)
+    result = describe(rows, info)
+    info = result["info"]
+    result["currency"] = currencies.pop()
+    if positions:
+        info.setdefault("kind", "Investment")
+        if info["kind"] != "Investment" or schedule:
+            raise ValueError()
+        info["holdings"] = positions
+        info["snapshotOnly"] = not rows
+    if schedule or "apr" in info or "months" in info:
+        if info.get("kind") not in (None, "Mortgage", "Loan") or (
+            schedule and any(k in info for k in ("apr", "months", "due", "payment"))
+        ):
+            raise ValueError()
+    if schedule:
+        info["installments"] = schedule
+    if balance_only and (
+        rows or schedule or positions or info.get("kind") not in ("Mortgage", "Loan")
+    ):
+        raise ValueError()
+    if not rows and not (positions or schedule or balance_only):
+        raise ValueError()
+    return result
 
 
 def describe(rows, info):
-    if len(rows) > 10000 or len({r[4] for r in rows}) != 1:
+    if len(rows) > 10000 or len({r[4] for r in rows}) > 1:
         raise ValueError()
     info = {k: v.strip() for k, v in info.items() if v and v.strip()}
     if any(len(v) > 120 for v in info.values()):
@@ -128,6 +190,10 @@ def describe(rows, info):
         ):
             raise ValueError()
         info["kind"] = kind
+    if "remaining_months" in info:
+        if not info["remaining_months"].isdigit():
+            raise ValueError()
+        info["months"] = int(info.pop("remaining_months"))
     for k in ("opening", "closing", "limit", "payment"):
         if k in info:
             info[k] = money(info[k])

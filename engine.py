@@ -82,9 +82,14 @@ def decide(state, month, cash):
 
 def debt_schedule(base):
     """Return outstanding debt and cash released after each individual payoff."""
-    debt, loans = base[4:] or (0, [])
+    debt, loans = base[4:6] or (0, [])
+    flows = base[6] if len(base) > 6 else []
     for month in range(240):
         released = 0
+        if month < len(flows):
+            payment, reduction = flows[month]
+            released -= payment
+            debt -= reduction
         for balance, principal, interest in loans:
             left = max(0, balance - month * principal)
             paid = min(left, principal)

@@ -11,7 +11,7 @@ COPY --from=tools /uv /usr/local/bin/uv
 WORKDIR /app
 COPY pyproject.toml uv.lock ./
 RUN uv sync --frozen --no-dev --no-install-project
-COPY api.py ledger.py start.py parser.py engine.py family.py schema.sql ./
+COPY api.py ledger.py start.py parser.py engine.py family.py instruments.py schema.sql ./
 COPY web/index.html web/index.html
 COPY --from=ui /ui/dist dist
 ENV PYTHONDONTWRITEBYTECODE=1 MM_TEST_ROOT=/tmp/state MM_CONTAINER=demo
