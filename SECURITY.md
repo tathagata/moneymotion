@@ -6,6 +6,10 @@ Browser → same-origin API → bounded parser → reviewed preview → transact
 
 Threats include malicious files and spreadsheet formulas, hostile sites, stolen sessions, insecure updates, accidental commits and compromised dependencies. Restrict inputs, render text, check origin and host, use expiring cookies, inspect locks before installation, keep data out of source and verify restore before updates. These measures cannot contain a parser exploit or a compromised host on their own. Legacy files include apparent statement references and category data. Quarantine all publication pending history review, removal of sensitive material by the owner and credential rotation if relevant. Never run or serve legacy HTML or process.
 
+## Optional native price lookup
+
+By default no market provider is contacted. Both a server-side TWELVE_DATA_API_KEY and an explicit per-holding ticker mapping in Wealth are required. Both household members can manage these mappings. They persist by account and symbol across statements. The native server contacts only api.twelvedata.com over HTTPS with configured tickers and API authentication. Provider logs may reveal interest in particular securities and the server IP. Statement files, balances, quantities, identifiers of family members, lots and scenario parameters stay local. Never enter credentials as tickers. The app does not follow HTTP redirects. Raw quotes live in memory. Saved scenario inputs and outputs may retain derived valuations. Clear mappings and remove the environment variable before restarting to disable the integration.
+
 ## Local read-only demo reports
 
 [MCP and project security review](docs/mcp-security.md) covers the native demo bridge. Enabled clients can retain aggregate figures. Use invented data only.

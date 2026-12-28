@@ -4,6 +4,8 @@
 !engine.py
 !family.py
 !instruments.py
+!lots.py
+!market.py
 !parser.py
 !ledger.py
 !schema.sql

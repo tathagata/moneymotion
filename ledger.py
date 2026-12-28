@@ -9,6 +9,8 @@ from pathlib import Path
 
 import family
 import instruments
+import lots
+import market
 from engine import allocation, check, decide, period, rounded
 from parser import parse
 
@@ -187,6 +189,7 @@ def confirm(
     terms=None,
     positions=None,
     installments=None,
+    sales=None,
 ):
     check(end <= s["day"])
     backfill = end < a["start"]
@@ -218,6 +221,9 @@ def confirm(
     )
     terms = {} if terms is None else terms
     detail = instruments.details(a, end, closing, terms, positions, installments)
+    realized = lots.disposals(
+        s, a, detail.get("holdings"), [] if sales is None else sales, start, end
+    )
     if not backfill:
         if "schedule" in detail:
             first = detail["schedule"][0]
@@ -247,6 +253,7 @@ def confirm(
             count=len(rows),
             previous=previous,
             historical=detail if backfill else None,
+            sales=realized,
             created=created,
             accountName=a["name"],
             undone=False,
@@ -475,6 +482,7 @@ def snapshot(s, decision, cash, cal):
 
 
 def dashboard(run, s):
+    s, pricing = market.mark(s)
     fx = Decimal(s["fx"]) / 1000000
 
     def usd(value, c):
@@ -494,6 +502,7 @@ def dashboard(run, s):
         recurring=recurring,
         estimates=estimates,
         combined=instruments.combined_positions(active),
+        pricing=pricing,
     )
     policy = s.get("policy")
     state = dict(s)
@@ -575,6 +584,7 @@ def dashboard(run, s):
             totals["debt"],
             loans,
             instruments.forecast(s, usd),
+            market.projection_inputs(active, usd),
         ]
         graph["expected"] = decision["points"][-1][1] + sum(
             e["amount"]

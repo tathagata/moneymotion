@@ -5,22 +5,15 @@ from calendar import monthrange
 from datetime import date
 from decimal import Decimal
 
-from engine import check, rounded
+from engine import check, number, rounded
+from lots import normalize
 
 
-def number(text):
-    check(
-        isinstance(text, str) and re.fullmatch(r"[0-9]{1,12}(?:\.[0-9]{1,8})?", text),
-        "Use nonnegative decimals with up to eight fractional digits",
-    )
-    return Decimal(text)
-
-
-def holdings(items, closing):
+def holdings(items, closing, end="9999-12-31"):
     check(isinstance(items, list) and 1 <= len(items) <= 1000)
     result = []
     seen = set()
-    for item in items:
+    for item in normalize(items, end):
         symbol = item["symbol"].strip().upper()
         check(
             re.fullmatch(r"[A-Z0-9][A-Z0-9. /:_-]{0,39}", symbol)
@@ -33,6 +26,11 @@ def holdings(items, closing):
         check(quantity > 0, "Holding quantities must be positive")
         basis = item.get("basis")
         check(basis is None or type(basis) is int and 0 <= basis < 10**12)
+        rate = item.get("rate")
+        check(
+            rate is None or type(rate) is int and -10000 <= rate <= 10000,
+            "Check the annual return assumption",
+        )
         value = rounded(quantity * price * 100)
         result.append(
             dict(
@@ -41,6 +39,8 @@ def holdings(items, closing):
                 price=item["price"],
                 basis=basis,
                 value=value,
+                rate=rate,
+                lots=item.get("lots", []),
             )
         )
     total = sum(p["value"] for p in result)
@@ -138,7 +138,21 @@ def details(a, end, closing, terms, positions=None, installments=None):
     backfill = end < a["start"]
     if positions is not None:
         check(a["kind"] == "Investment" and installments is None and not terms)
-        return dict(holdings=holdings(positions, closing))
+        if positions == [] and closing == 0:
+            return dict(holdings=[])
+        result = holdings(positions, closing, end)
+        if not backfill:
+            prior = {p["symbol"]: p for p in a.get("holdings", [])}
+            for p in result:
+                old = prior.get(p["symbol"], {})
+                if (
+                    old.get("lots")
+                    and not p["lots"]
+                    and Decimal(old["quantity"]) == Decimal(p["quantity"])
+                    and p["basis"] in (None, old["basis"])
+                ):
+                    p.update(lots=old["lots"], basis=old["basis"])
+        return dict(holdings=result)
     if (
         a["kind"] == "Investment"
         and not backfill

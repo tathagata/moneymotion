@@ -19,6 +19,8 @@ from starlette.concurrency import run_in_threadpool
 
 import instruments
 import ledger as l
+import lots
+import market
 from engine import check, project, simulate, solve
 
 app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
@@ -166,9 +168,12 @@ def forecast_base(d):
     return d["family"]["base"]
 
 
-def projection(base, plan):
+def projection(base, plan, breakdown=False):
     baseline = {**plan, "extra": 0, "changes": []}
-    return dict(baseline=project(base, baseline), result=project(base, plan))
+    return dict(
+        baseline=project(base, baseline),
+        result=project(base, plan, breakdown=breakdown),
+    )
 
 
 def calculate(s, run, plan, preview=False):
@@ -214,13 +219,13 @@ def calculate(s, run, plan, preview=False):
     check("block" not in d["decision"], "Resolve Today first")
     base = forecast_base(d)
     if preview:
-        return projection(base, plan)
+        return projection(base, plan, True)
     return dict(
         id=l.uid(),
         plan=plan,
         base=base,
         asof=s["day"],
-        engine=3,
+        engine=4,
         seed=42,
         **projection(base, plan),
         simulation=simulate(base, plan),
@@ -230,6 +235,15 @@ def calculate(s, run, plan, preview=False):
 
 
 def execute(p, cookie, csrf):
+    result = transactional(p, cookie, csrf)
+    if p["op"] == "refreshQuotes" and isinstance(result, list):
+        # Authenticated symbols only. Do not hold the writer lock during HTTPS.
+        market.refresh(result)
+        return transactional(dict(op="state"), cookie, csrf)
+    return result
+
+
+def transactional(p, cookie, csrf):
     op = p["op"]
     with l.transaction() as run:
         rev, s = l.read(run)
@@ -285,6 +299,8 @@ def execute(p, cookie, csrf):
             throttle()
             verify(s, user, p)
             attempts.pop()
+        if op == "refreshQuotes":
+            return market.targets(s)
         if op == "calendar":
             return l.calendar(run, s, p["month"])
         if op == "spendDay":
@@ -358,6 +374,10 @@ def execute(p, cookie, csrf):
                 p["owner"],
                 p["kind"],
             )
+        elif op == "holdingSettings":
+            market.settings(
+                s, l.get(s["accounts"], p["id"]), p["symbol"], p["quote"], p["rate"]
+            )
         elif op == "fx":
             check(type(p["fx"]) is int and 0 < p["fx"] < 10**9)
             s.update(fx=p["fx"], fxDate=s["day"])
@@ -430,11 +450,13 @@ def execute(p, cookie, csrf):
                             or match["kind"] == info["kind"],
                             "Account type differs from the linked account",
                         )
-                        if "holdings" in info:
+                        if info.get("holdings"):
                             positions = instruments.holdings(
                                 info["holdings"], info.get("closing")
                             )
                             info["closing"] = sum(x["value"] for x in positions)
+                        elif info.get("sales"):
+                            info.setdefault("closing", 0)
 
                         return dict(
                             rows=rows,
@@ -492,17 +514,23 @@ def execute(p, cookie, csrf):
                 report = l.inspect(
                     run, a, p["rows"], p["start"], p["end"], p["closing"]
                 )
-                return {
-                    **report,
-                    **instruments.details(
-                        a,
-                        p["end"],
-                        p["closing"],
-                        p.get("terms", {}),
-                        p.get("holdings"),
-                        p.get("installments"),
-                    ),
-                }
+                detail = instruments.details(
+                    a,
+                    p["end"],
+                    p["closing"],
+                    p.get("terms", {}),
+                    p.get("holdings"),
+                    p.get("installments"),
+                )
+                realized = lots.disposals(
+                    s,
+                    a,
+                    detail.get("holdings"),
+                    p.get("sales", []),
+                    p["start"],
+                    p["end"],
+                )
+                return {**report, **detail, "sales": realized}
             for flag in ("opened", "closed", "duplicates"):
                 check(type(p.get(flag, False)) is bool)
             l.confirm(
@@ -519,6 +547,7 @@ def execute(p, cookie, csrf):
                 terms=p.get("terms"),
                 positions=p.get("holdings"),
                 installments=p.get("installments"),
+                sales=p.get("sales"),
                 source=p.get("source", ""),
                 opened=p.get("opened", False),
                 closed=p.get("closed", False),

@@ -82,6 +82,7 @@ def statement(raw, mapping):
 
     rows = []
     positions = []
+    sales = []
     schedule = []
     currencies = set()
     balance_only = False
@@ -114,7 +115,7 @@ def statement(raw, mapping):
         info = details
         category = r.get(mapping.get("category", "category"), "").strip()
         amount = r.get(mapping.get("amount", "amount"), "").strip()
-        if category == "Holding":
+        if category in ("Holding", "Lot"):
             basis = r.get("cost_basis", "").strip()
             if amount:
                 raise ValueError()
@@ -124,6 +125,25 @@ def statement(raw, mapping):
                     quantity=r["quantity"].strip(),
                     price=r["price"].strip(),
                     basis=money(basis) if basis else None,
+                )
+            )
+            if r.get("annual_return", "").strip():
+                positions[-1]["rate"] = money(r["annual_return"].strip())
+            if category == "Lot":
+                positions[-1].update(
+                    lot=r["lot_id"].strip(), acquired=r["acquired"].strip()
+                )
+        elif category == "Sale":
+            if amount:
+                raise ValueError()
+            sales.append(
+                dict(
+                    symbol=r["symbol"].strip(),
+                    quantity=r["quantity"].strip(),
+                    lot=r["lot_id"].strip(),
+                    id=r[mapping.get("id", "id")].strip(),
+                    day=r[mapping.get("date", "date")].strip(),
+                    proceeds=money(r["proceeds"].strip()),
                 )
             )
         elif category == "Installment":
@@ -149,11 +169,13 @@ def statement(raw, mapping):
     result = describe(rows, info)
     info = result["info"]
     result["currency"] = currencies.pop()
-    if positions:
+    if positions or sales:
         info.setdefault("kind", "Investment")
         if info["kind"] != "Investment" or schedule:
             raise ValueError()
         info["holdings"] = positions
+        if sales:
+            info["sales"] = sales
         info["snapshotOnly"] = not rows
     if schedule or "apr" in info or "months" in info:
         if info.get("kind") not in (None, "Mortgage", "Loan") or (
@@ -166,7 +188,7 @@ def statement(raw, mapping):
         rows or schedule or positions or info.get("kind") not in ("Mortgage", "Loan")
     ):
         raise ValueError()
-    if not rows and not (positions or schedule or balance_only):
+    if not rows and not (positions or sales or schedule or balance_only):
         raise ValueError()
     return result
 

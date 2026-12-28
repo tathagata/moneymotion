@@ -570,3 +570,210 @@ def test_contract_change_refreshes_saved_comparison(db):
     assert send(c, "undo", revised, id=revised["batches"][-1]["id"]).is_success
     restored = send(c, "state").json()
     assert restored["plans"] == saved["plans"] and restored["family"] == saved["family"]
+
+
+def test_rates_in_basis_points():
+    from decimal import Decimal
+
+    from engine import growth, simulate, solve
+
+    plan = dict(
+        rate=500,
+        fees=0,
+        tax=0,
+        inflation=0,
+        extra=0,
+        goal=11000,
+        floor=0,
+        changes=[],
+        vol=0,
+    )
+    assert growth(1200, plan) == Decimal("1.01")
+    assert growth(1300, dict(plan, fees=100, tax=50)) == Decimal("1.005")
+    legacy = project([0, 10000, 0, 0], plan)
+    assert 10509 <= legacy["years"][0][0] <= 10514
+    base = [0, 20000, 0, 0, 0, [], [], [[10000, 1200], [10000, 0]]]
+    result = project(base, plan, breakdown=True)
+    assert result["positions"][0] == [11268, 10000]
+    assert [sum(x) for x in result["positions"]] == [y[0] for y in result["years"]]
+    assert simulate(base, plan)["bands"] == [result["years"][-1][0]] * 3
+    assert solve(base, dict(plan, goal=25000))["required"] == 0
+    assert (
+        project([0, 10000, 0, 0, 0, [], [], [[10000, None]]], plan)["years"][0][0]
+        == 10512
+    )
+
+
+def test_lot_sales_undo_and_validation(db):
+    with l.transaction() as run:
+        _, s = l.read(run)
+        a = l.account(s, "Fund", "USD", 30000, "2026-06-01", kind="Investment")
+        lot = dict(
+            symbol="Demo",
+            price="100",
+            quantity="3",
+            basis=20000,
+            lot="l1",
+            acquired="2026-04-09",
+            rate=500,
+        )
+        l.confirm(run, s, a, [], a["start"], "2026-06-17", 30000, positions=[lot])
+        sale = dict(
+            symbol="DEMO", lot="l1", quantity="1", day=s["day"], id="s1", proceeds=10000
+        )
+        positions = [
+            dict(lot, quantity="2", basis=13333),
+            dict(symbol="CASH", quantity="100", price="1"),
+        ]
+
+        def sell(sales, items=positions):
+            l.confirm(
+                run, s, a, [], s["day"], s["day"], 30000, positions=items, sales=sales
+            )
+
+        for field, value in [
+            ("quantity", "4"),
+            ("lot", "missing"),
+            ("proceeds", -1),
+            ("day", "2026-06-17"),
+        ]:
+            with pytest.raises(ValueError):
+                sell([{**sale, field: value}])
+        with pytest.raises(ValueError):
+            sell([sale], [dict(positions[0], basis=13334), positions[1]])
+        sell([sale])
+        assert s["batches"][-1]["sales"][0]["gain"] == 3333
+        assert a["holdings"][0]["lots"][0]["basis"] == 13333
+        with pytest.raises(ValueError, match="Repeated sale"):
+            sell([sale])
+        sell(
+            [dict(sale, quantity="2", id="s2", proceeds=20000)],
+            [dict(symbol="CASH", price="1", quantity="300")],
+        )
+        assert s["batches"][-1]["sales"][0]["gain"] == 6667
+        for batch in reversed(s["batches"][-2:]):
+            l.undo(run, s, batch["id"])
+        assert a["holdings"][0]["quantity"] == "3"
+        sell([sale])
+        assert sum(len(b["sales"]) for b in s["batches"] if not b["undone"]) == 1
+
+
+def test_quotes_and_portfolio_repricing(db, monkeypatch):
+    from types import SimpleNamespace
+
+    import market
+
+    now = 1798135140
+    monkeypatch.setattr(market, "time", SimpleNamespace(time=lambda: now))
+    monkeypatch.setenv("TWELVE_DATA_API_KEY", "private-test-key")
+    monkeypatch.setattr(market, "_cache", {})
+    monkeypatch.setattr(market, "_attempt", {})
+    calls = []
+
+    def response(symbols):
+        calls.append(symbols)
+        return {
+            "DEMO:NYSE": dict(
+                currency="USD",
+                symbol="DEMO",
+                exchange="NYSE",
+                close="120.50",
+                last_quote_at=now,
+            )
+        }
+
+    monkeypatch.setattr(market, "request", response)
+    c = client()
+    send(c, "login", user="Alex")
+    s = send(c, "state").json()
+    args = dict(
+        id="",
+        new=dict(
+            name="Fund", kind="Investment", owner="Sam", currency="USD", opening=20000
+        ),
+        holdings=[
+            dict(
+                symbol="DEMO",
+                price="100",
+                quantity="2",
+                basis=19000,
+                lot="first",
+                acquired="2026-06-01",
+            )
+        ],
+        rows=[],
+        mapping={},
+        duplicates=False,
+        start="2026-06-01",
+        end=s["day"],
+        closing=20000,
+    )
+    aid = send(c, "confirm", s, **args).json()["id"]
+    before = send(c, "state").json()
+    send(c, "refreshQuotes", before)
+    assert not calls
+    assert not send(
+        c,
+        "holdingSettings",
+        before,
+        id=aid,
+        symbol="DEMO",
+        quote="https://example.org",
+        rate=None,
+    ).is_success
+    assert send(
+        c,
+        "holdingSettings",
+        before,
+        id=aid,
+        symbol="DEMO",
+        quote="DEMO:NYSE",
+        rate=1200,
+    ).is_success
+    current = send(c, "state").json()
+    assert not send(c, "refreshQuotes", before).is_success and not calls
+    response = send(c, "refreshQuotes", current)
+    assert "private-test-key" not in response.text
+    after = response.json()
+    assert calls == [["DEMO:NYSE"]]
+    assert after["rev"] == current["rev"] and after["accounts"] == before["accounts"]
+    assert after["cash"] == s["cash"] and after["months"] == s["months"]
+    f = after["family"]
+    assert f["base"][1] == 24100 and f["base"][7] == [[24100, 1200]]
+    assert (
+        f["totals"]["net"] == s["cash"] + 24100
+        and f["owners"]["Sam"]["investments"] == 24100
+    )
+    lot = f["pricing"]["portfolio"][aid]["holdings"][0]["lots"][0]
+    assert lot["value"] == 24100 and lot["basis"] == 19000
+    send(c, "refreshQuotes", current)
+    assert len(calls) == 1
+    monkeypatch.setattr(market, "request", lambda symbols: {})
+    now += 301
+    cached = send(c, "refreshQuotes", current).json()["family"]
+    assert (
+        cached["pricing"]["portfolio"][aid]["holdings"][0]["status"] == "Cached quote"
+    )
+    now += 601
+    assert send(c, "refreshQuotes", current).json()["family"]["base"][1] == 20000
+    assert send(
+        c, "holdingSettings", current, id=aid, symbol="DEMO", quote="", rate=None
+    ).is_success
+    assert not send(c, "state").json()["family"]["pricing"]["enabled"]
+
+
+def test_quote_validation():
+    from market import validate
+
+    now = 1798135140
+    q = dict(symbol="A", currency="USD", close="12", last_quote_at=now)
+    for change in (
+        dict(symbol="B"),
+        dict(currency="EUR"),
+        dict(close="NaN"),
+        dict(close="-1"),
+        dict(last_quote_at=now + 999),
+        dict(last_quote_at=now - 86400 * 5),
+    ):
+        assert validate("A", {**q, **change}, now) is None
+    assert validate("A:NSE", q, now) is None

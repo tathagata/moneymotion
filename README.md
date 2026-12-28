@@ -40,7 +40,7 @@ The columns after id are optional. Repeat identical metadata on every row. OFX b
 - Use opened only for an actual opening on the first covered day. Otherwise an uncovered part of the current month pauses guidance. To extend history backwards, import the immediately preceding statement. Its closing balance must match the existing opening. Current cash stays unchanged.
 - Use closed for a final statement ending at zero. Record both sides of internal transfers. A missing statement or a zero balance alone never closes an account. Closed accounts remain in the timeline and historical reports. Undo the latest import for that account first to correct a mistake.
 - Today recomputes household cash and the 30-day outlook after confirmation. What-if recalculates deterministic comparisons from current cash and month-to-date flows while retaining original simulations and solver results. Future bills, assumptions and targets remain user-managed. Wealth shows detected patterns and statement payments.
-- Accounts support USD and INR. Wealth groups each account under its owner and counts shared accounts once. Balances come from reviewed statements. There is no automatic bank sync, live market pricing or folder monitoring.
+- Accounts support USD and INR. Wealth groups each account under its owner and counts shared accounts once. Balances come from reviewed statements. Optional market quotes are available on the native server. There is no automatic bank sync or folder monitoring.
 
 ## Debt, investments and recurring payments
 
@@ -72,9 +72,37 @@ Use these synthetic CSV examples in Statements. A text PDF must contain the same
     Holding,USD,ExampleBank,FUND01,Retirement,Alex,Investment,2026-06-01,2026-06-18,1100,DEMO,10.5,100,980
     Holding,USD,ExampleBank,FUND01,Retirement,Alex,Investment,2026-06-01,2026-06-18,1100,CASH,50,1,
 
-Supply a full replacement snapshot with one row per symbol, up to 1,000 positions. Use positive quantities and nonnegative prices with at most eight decimal places. Optional cost_basis is the total position cost in account currency. Use CASH at a price of 1 for settlement cash. Position values round individually to cents or paise, and must sum to closing. If closing is blank, the preview uses the sum. Wealth groups repeated symbols within a currency across accounts. Use unique identifiers for different securities. Short positions, tax lots and live prices are unsupported.
+Supply a full replacement snapshot with one row per symbol, up to 1,000 positions. Use positive quantities and nonnegative prices with at most eight decimal places. Optional cost_basis is the total position cost in account currency. Use CASH at a price of 1 for settlement cash. Position values round individually to cents or paise, and must sum to closing. If closing is blank, the preview uses the sum. Wealth groups repeated symbols within a currency across accounts. Use unique identifiers for different securities. Short positions are unsupported.
 
-Position rows carry no transaction amount. For a first snapshot without movements, the opening defaults to the closing value. On a later snapshot with no movement rows, the preview proposes the change as Market. Use this only when no external money moved. Otherwise include posted Transfer and Market rows for the entire change alongside the holdings. A later total-only statement clears the previous breakdown. Holdings are included once in the account total. What-if applies the selected portfolio return to that total.
+Position rows carry no transaction amount. For a first snapshot without movements, the opening defaults to the closing value. On a later snapshot with no movement rows, the preview proposes the change as Market. Use this only when no external money moved. Otherwise include posted Transfer and Market rows for the entire change alongside the holdings. A later total-only statement clears the previous breakdown. Holdings are included once in the account total. What-if applies individual return assumptions as described below.
+
+### Live quotes and individual returns
+
+The default is offline statement pricing. To opt in on a native installation, set the server environment variable `TWELVE_DATA_API_KEY` using your local secret manager, then restart the native app. Keep the key out of source files, browser inputs and statements. The bundled Compose app network stays isolated.
+
+1. In Wealth expand **Pricing and return** for a holding. Enter the corresponding Twelve Data ticker, optionally qualified by exchange, and save. Review the listing and currency before relying on the price. Clearing the ticker disables external pricing for that holding.
+2. While the app is visible, it checks for updates on load, after edits, on tab return and every minute. The server batches up to 50 due tickers, with a five-minute cooldown per ticker. Only explicitly configured tickers are sent, together with provider authentication. See [provider authentication](https://twelvedata.com/docs/introduction/libraries) and [batch request limits](https://support.twelvedata.com/en/articles/5203360-batch-api-requests). Data can be delayed by market hours or subscription limits.
+3. Check each source and timestamp. A request failure can retain the last valid price for 15 minutes from retrieval. Quotes older than four days, dated before the statement, or in a different currency fall back to the statement. Market prices update Wealth, unrealized gains and projections. Statement balances, tax costs and cash stay unchanged. The fixed-date demo can show newer quotes than the ledger date.
+4. Set an annual return assumption per account and symbol in Wealth or add `annual_return` in percent to Holding or Lot rows. A saved override takes precedence. Clear the override to use the imported assumption, then the scenario default. CASH defaults to zero. Assumptions are user inputs, independent of the latest price.
+5. In What-if, expand **Holding projections** to see the selected horizon in nominal USD. Current positions compound monthly after scenario fees and tax assumptions. New contributions earn the scenario return. Withdrawals use unallocated assets before reducing positions proportionally. Simulation uses a shared random shock for existing holdings. Historical snapshots keep their original calculations. Engine v4 corrects an earlier percent conversion error for nonzero returns and fees.
+
+### Tax lots and sales
+
+For a first synthetic import, use the following complete snapshot. Each Lot row includes its total cost, acquisition date and stable lot ID. Keep price and annual return consistent within the symbol.
+
+    category,currency,institution,account_id,account_name,owner,kind,start,end,symbol,quantity,price,cost_basis,lot_id,acquired,annual_return
+    Lot,USD,ExampleBank,LOTS01,Funds,Sam,Investment,2026-06-01,2026-06-17,DEMO,10,100,930,first,2026-06-10,5
+    Lot,USD,ExampleBank,LOTS01,Funds,Sam,Investment,2026-06-01,2026-06-17,DEMO,0.5,100,50,second,2026-06-11,5
+
+The next file sells one unit from the first lot for $100 net and retains the proceeds as settlement cash. The remaining cost of that lot is $837. Wealth records a $7 realized gain, with no additional deposit.
+
+    category,currency,institution,account_id,account_name,owner,kind,start,end,symbol,quantity,price,cost_basis,lot_id,acquired,annual_return,date,id,proceeds
+    Lot,USD,ExampleBank,LOTS01,Funds,Sam,Investment,2026-06-18,2026-06-18,DEMO,9,100,837,first,2026-06-10,5,,,
+    Lot,USD,ExampleBank,LOTS01,Funds,Sam,Investment,2026-06-18,2026-06-18,DEMO,0.5,100,50,second,2026-06-11,5,,,
+    Holding,USD,ExampleBank,LOTS01,Funds,Sam,Investment,2026-06-18,2026-06-18,CASH,100,1,,,,,,,
+    Sale,USD,ExampleBank,LOTS01,Funds,Sam,Investment,2026-06-18,2026-06-18,DEMO,1,,,first,,,2026-06-18,tx1,100
+
+Use a unique sale ID for each lot disposal and a previously imported lot. Costs are allocated proportionally from the remaining basis, rounded to cents or paise. Supply all open positions after the sale and separate Transfer movements for money leaving the account. A Sale row records proceeds for gain tracking only. Omitted positions never imply a sale. A summary Holding row preserves previously known lots only if units and cost still reconcile. Sales must be imported in chronological statements. This is specific-lot bookkeeping with no tax filing, automatic lot selection, wash-sale adjustment or corporate-action processing.
 
 ### Fixed monthly loans
 

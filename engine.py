@@ -1,4 +1,5 @@
 import random
+import re
 from datetime import date, timedelta
 from decimal import ROUND_HALF_UP
 from decimal import Decimal as D
@@ -7,6 +8,14 @@ from decimal import Decimal as D
 def check(ok, msg="Check your inputs"):
     if not ok:
         raise ValueError(msg)
+
+
+def number(text):
+    check(
+        isinstance(text, str) and re.fullmatch(r"[0-9]{1,12}(?:\.[0-9]{1,8})?", text),
+        "Use nonnegative decimals with up to eight fractional digits",
+    )
+    return D(text)
 
 
 def rounded(x):
@@ -98,9 +107,37 @@ def debt_schedule(base):
         yield debt, released
 
 
-def project(base, plan, shock=None):
+def growth(rate, plan):
+    # Annual basis points, a whole-percent tax assumption and 12 months.
+    return 1 + (D(rate) - plan["fees"]) / 10_000 * (100 - plan["tax"]) / 100 / 12
+
+
+def holding_curve(base, plan):
+    # Equal-rate positions compound together. Reuse the curve for simulations
+    # and solver iterations rather than recalculating every holding per path.
+    groups = {}
+    for amount, rate in base[7] if len(base) > 7 else []:
+        factor = growth(plan["rate"] if rate is None else rate, plan)
+        groups[factor] = groups.get(factor, 0) + amount
+    if not groups:
+        return []
+    totals = [sum(groups.values())]
+    for _ in range(240):
+        for factor in groups:
+            groups[factor] *= factor
+        totals.append(sum(groups.values()))
+    return totals
+
+
+def project(base, plan, shock=None, curve=None, breakdown=False):
     cash, assets, monthly, contribution = base[:4]
-    rate = (D(plan["rate"]) - plan["fees"]) * (100 - plan["tax"]) / 120000
+    factor = growth(plan["rate"], plan)
+    if curve is None:
+        curve = holding_curve(base, plan)
+    scale = D(1)
+    if curve:
+        assets -= curve[0]
+    positions = []
     inflation = 1 + D(plan["inflation"]) / 120000
     out = []
     breach = None
@@ -111,30 +148,56 @@ def project(base, plan, shock=None):
         )
         cash += released
         cash += monthly + change - plan["extra"]
-        assets = (
-            rounded(assets * (1 + rate + (shock[m - 1] if shock else 0)))
-            + contribution
-            + plan["extra"]
-        )
+        noise = shock[m - 1] if shock else 0
+        assets = rounded(assets * (factor + noise)) + contribution + plan["extra"]
+        invested = 0
+        if curve:
+            # Cash additions earn the plan rate. Net withdrawals draw down
+            # unallocated assets first, then reduce existing positions pro rata.
+            scale *= max(0, 1 + noise)
+            invested = rounded(curve[m] * scale)
+            if assets < 0 and invested:
+                sold = min(-assets, invested)
+                scale *= D(invested - sold) / invested
+                invested -= sold
+                assets += sold
+        total = assets + invested
         if cash < plan["floor"] and breach is None:
             breach = m
-        if assets >= plan["goal"] and hit is None:
+        if total >= plan["goal"] and hit is None:
             hit = m
         if m in [12, 60, 120, 240]:
             out.append(
-                [cash + assets - debt, rounded((cash + assets - debt) / inflation**m)]
+                [cash + total - debt, rounded((cash + total - debt) / inflation**m)]
             )
-    return dict(years=out, breach=breach, hit=hit)
+            if breakdown and curve:
+                # Allocate rounding cumulatively so displayed positions tie out.
+                cumulative = D(0)
+                values = []
+                for amount, rate in base[7]:
+                    prev = rounded(cumulative)
+                    cumulative += (
+                        amount
+                        * growth(plan["rate"] if rate is None else rate, plan) ** m
+                        * scale
+                    )
+                    values.append(rounded(cumulative) - prev)
+                positions.append(values)
+    result = dict(years=out, breach=breach, hit=hit)
+    if positions:
+        result["positions"] = positions
+    return result
 
 
 def simulate(base, plan):
     rng = random.Random(42)
     outcomes = []
+    curve = holding_curve(base, plan)
     for _ in range(200):
         shocks = [
             D(str(rng.gauss(0, plan["vol"] / 10000 / 12**0.5))) for _ in range(240)
         ]
-        outcomes.append(project(base, plan, shocks))
+        outcomes.append(project(base, plan, shocks, curve))
     ends = sorted(x["years"][-1][0] for x in outcomes)
     return dict(
         bands=[ends[i] for i in [19, 99, 179]],
@@ -156,8 +219,10 @@ def solve(base, plan):
         limit = (cash - plan["floor"]) // m
         cap = limit if cap is None else min(cap, limit)
 
+    curve = holding_curve(base, plan)
+
     def reaches(extra):
-        return project(base, {**plan, "extra": extra})["hit"] is not None
+        return project(base, {**plan, "extra": extra}, curve=curve)["hit"] is not None
 
     required = None
     if base[0] >= plan["floor"] and cap >= 0 and reaches(cap):

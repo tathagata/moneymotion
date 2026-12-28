@@ -201,9 +201,10 @@ try {
   }
   await importDetails(
     "positions",
-    `category,currency,institution,account_id,account_name,owner,kind,start,end,symbol,quantity,price,cost_basis
-Holding,USD,Bank,456789,Index fund,Alex,Investment,2026-06-18,2026-06-18,DEMO,10.5,100,980
-Holding,USD,Bank,456789,Index fund,Alex,Investment,2026-06-18,2026-06-18,CASH,50,1,`,
+    `category,currency,institution,account_id,account_name,owner,kind,start,end,symbol,quantity,price,cost_basis,lot_id,acquired,annual_return
+Lot,USD,Bank,456789,Index fund,Alex,Investment,2026-06-18,2026-06-18,DEMO,10,100,930,first,2026-06-10,5
+Lot,USD,Bank,456789,Index fund,Alex,Investment,2026-06-18,2026-06-18,DEMO,0.5,100,50,second,2026-06-11,5
+Holding,USD,Bank,456789,Index fund,Alex,Investment,2026-06-18,2026-06-18,CASH,50,1,,,,`,
     "Holdings · 2",
   );
   await importDetails(
@@ -220,6 +221,28 @@ Balance,USD,Bank,987654,Auto,Sam,Loan,2026-06-01,2026-06-18,-1000,-1000,2026-06-
   await p.getByText("Amortization schedule · 2 payments").click();
   await p.locator("tbody").getByText("$505").first().waitFor();
   assert(await p.evaluate(() => document.documentElement.scrollWidth <= 375));
+  await p.getByText("DEMO · 2 open tax lots").click();
+  await see("$70 unrealized");
+  await p.getByText("DEMO · Pricing and return").click();
+  await p.getByLabel("Annual return for DEMO").fill("10");
+  await click("Save DEMO settings");
+  await see("Annual return · 10%");
+  await click("What-if");
+  await p.getByText("Holding projections · 5 yr").click();
+  await see("10% annual return");
+  await click("Statements");
+  await importDetails(
+    "sale",
+    `category,currency,institution,account_id,account_name,owner,kind,start,end,symbol,quantity,price,cost_basis,lot_id,acquired,annual_return,date,id,proceeds
+Lot,USD,Bank,456789,Index fund,Alex,Investment,2026-06-18,2026-06-18,DEMO,9,100,837,first,2026-06-10,5,,,
+Lot,USD,Bank,456789,Index fund,Alex,Investment,2026-06-18,2026-06-18,DEMO,0.5,100,50,second,2026-06-11,5,,,
+Holding,USD,Bank,456789,Index fund,Alex,Investment,2026-06-18,2026-06-18,CASH,150,1,,,,,,,
+Sale,USD,Bank,456789,Index fund,Alex,Investment,2026-06-18,2026-06-18,DEMO,1,,,first,,,2026-06-18,tx1,100`,
+    "Realized gain / loss · $7",
+  );
+  await click("Wealth");
+  await see("Realized gain / loss · $7");
+  await see("$12,620");
   await click("Statements");
   await click("Mark stale");
   await p.getByText(/Through .*Reconcile$/).waitFor();

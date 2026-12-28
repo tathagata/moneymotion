@@ -28,7 +28,31 @@ const debts = ["Credit Card", "Mortgage", "Loan"];
 const accountKinds = [...cashKinds, ...debts, "Investment"];
 type Mix = { cash: number; investments: number; debt: number };
 type EventEstimate = { name: string; source: string; amount: number };
+type Sale = {
+  id: string;
+  symbol: string;
+  day: string;
+  lot: string;
+  quantity: string;
+  acquired: string;
+  basis: number;
+  gain: number;
+  proceeds: number;
+};
 type Holding = {
+  lots?: {
+    id: string;
+    acquired: string;
+    quantity: string;
+    basis: number;
+    value?: number;
+  }[];
+  rate?: number | null;
+  override?: number | null;
+  quote?: string;
+  statementPrice?: string;
+  status?: string;
+  asof?: number;
   symbol: string;
   quantity: string;
   price: string;
@@ -43,6 +67,7 @@ type Installment = {
   balance: number;
 };
 type Detail = {
+  sales?: Sale[];
   holdings?: Holding[];
   schedule?: Installment[];
   contract?: { apr: string };
@@ -81,9 +106,19 @@ type Month = {
   other: number;
   transfers: number;
 };
-type Result = { years: number[][]; hit: number | null; breach: number | null };
+type Result = {
+  positions?: number[][];
+  years: number[][];
+  hit: number | null;
+  breach: number | null;
+};
 type State = {
   family: {
+    pricing: {
+      configured: boolean;
+      enabled: boolean;
+      portfolio: Record<string, { holdings: Holding[]; value: number }>;
+    };
     totals: (Mix & { net: number }) | null;
     combined: (Omit<Holding, "price"> & {
       sources: string[];
@@ -92,7 +127,17 @@ type State = {
     current: boolean;
     owners: Record<string, Mix>;
     base:
-      [number, number, number, number, number, number[][], number[][]] | null;
+      | [
+          number,
+          number,
+          number,
+          number,
+          number,
+          number[][],
+          number[][],
+          [number, number | null][],
+        ]
+      | null;
     expected: number | null;
     cards: boolean;
     credit: { limit: number | null; owed: number; day: string } | null;
@@ -143,6 +188,7 @@ type State = {
     end: string;
     count: number;
     accountName?: string;
+    sales?: Sale[];
     undone: boolean;
   }[];
   plans: {
@@ -269,6 +315,51 @@ function App() {
   useEffect(() => {
     call("state");
   }, []);
+  useEffect(() => {
+    if (!s?.family.pricing.configured || !s.family.pricing.enabled) return;
+    const controller = new AbortController();
+    let pending = false;
+    async function update() {
+      if (!s || pending || document.visibilityState !== "visible") return;
+      pending = true;
+      try {
+        const response = await fetch("/api", {
+          method: "POST",
+          signal: controller.signal,
+          headers: { "Content-Type": "application/json", "X-CSRF": s.csrf },
+          body: JSON.stringify({ op: "refreshQuotes", rev: s.rev }),
+        });
+        if (!response.ok) return;
+        const fresh: State = await response.json();
+        set((prev) =>
+          prev &&
+          prev.rev === fresh.rev &&
+          prev.csrf === fresh.csrf &&
+          prev.day === fresh.day
+            ? { ...prev, family: fresh.family, plans: fresh.plans }
+            : prev,
+        );
+      } catch {
+        if (!controller.signal.aborted)
+          fail("Quote refresh failed. Check the price timestamps.");
+      } finally {
+        pending = false;
+      }
+    }
+    update();
+    const timer = setInterval(update, 60000);
+    document.addEventListener("visibilitychange", update);
+    return () => {
+      controller.abort();
+      clearInterval(timer);
+      document.removeEventListener("visibilitychange", update);
+    };
+  }, [
+    s?.rev,
+    s?.csrf,
+    s?.family.pricing.enabled,
+    s?.family.pricing.configured,
+  ]);
   const alert = error && (
     <div role="alert">
       {error}
@@ -1237,6 +1328,100 @@ function Flow(p: Props) {
     </>
   );
 }
+function Realized({ sales, currency }: { sales: Sale[]; currency: string }) {
+  if (!sales.length) return null;
+  return (
+    <details>
+      <summary>
+        Realized gain / loss ·{" "}
+        {fmt(
+          sales.reduce((v, x) => v + x.gain, 0),
+          currency,
+        )}
+      </summary>
+      {sales.map((x) => (
+        <Line
+          key={x.id}
+          name={
+            <span>
+              {x.symbol} · {x.lot} · {x.quantity} units
+              <em>
+                {x.acquired} → {x.day}
+              </em>
+              <em>
+                Cost {fmt(x.basis, currency)} · Proceeds{" "}
+                {fmt(x.proceeds, currency)}
+              </em>
+            </span>
+          }
+          value={fmt(x.gain, currency)}
+        />
+      ))}
+    </details>
+  );
+}
+function HoldingControls({
+  a,
+  p,
+  call,
+}: {
+  a: Account;
+  p: Holding;
+  call: Call;
+}) {
+  return (
+    <details>
+      <summary>{p.symbol} · Pricing and return</summary>
+      <form
+        key={JSON.stringify([p.quote, p.override])}
+        onSubmit={async (e) => {
+          e.preventDefault();
+          const data = new FormData(e.currentTarget);
+          const rate = String(data.get("rate") || "");
+          await call("holdingSettings", {
+            id: a.id,
+            symbol: p.symbol,
+            quote: String(data.get("quote") || "")
+              .trim()
+              .toUpperCase(),
+            rate: rate === "" ? null : cents(rate),
+          });
+        }}
+      >
+        {p.symbol !== "CASH" && (
+          <>
+            <p>
+              Enter a ticker to send it to Twelve Data for automatic pricing.
+              Use ticker:exchange for a specific listing. Clear to use the
+              statement price.
+            </p>
+            <label>
+              Quote ticker for {p.symbol}
+              <input
+                name="quote"
+                defaultValue={p.quote || ""}
+                placeholder="Statement only"
+              />
+            </label>
+          </>
+        )}
+        <label>
+          Annual return for {p.symbol} (%)
+          <input
+            name="rate"
+            type="number"
+            min="-100"
+            max="100"
+            step=".01"
+            defaultValue={p.override == null ? "" : p.override / 100}
+            placeholder="Use imported or scenario rate"
+          />
+        </label>
+        <button>Save {p.symbol} settings</button>
+      </form>
+    </details>
+  );
+}
 function PositionList({
   items,
   currency,
@@ -1260,6 +1445,23 @@ function PositionList({
                   ? " · " + ((p.value / value) * 100).toFixed(1) + "%"
                   : ""}
               </em>
+              {p.status && (
+                <em>
+                  {p.status}
+                  {p.asof
+                    ? " · " +
+                      new Date(p.asof * 1000).toLocaleString() +
+                      " · statement " +
+                      p.statementPrice
+                    : p.quote
+                      ? " · using statement price"
+                      : ""}
+                </em>
+              )}
+              <em>
+                Annual return ·{" "}
+                {p.rate == null ? "Scenario rate" : p.rate / 100 + "%"}
+              </em>
               {p.basis != null && (
                 <em>
                   Cost {fmt(p.basis, currency)} · Gain / loss{" "}
@@ -1272,6 +1474,33 @@ function PositionList({
         />
       ))}
       <Line name="Position value" value={fmt(value, currency)} />
+      {items
+        .filter((p) => p.lots?.length)
+        .map((p) => (
+          <details key={p.symbol}>
+            <summary>
+              {p.symbol} · {p.lots!.length} open tax lots
+            </summary>
+            {p.lots!.map((l) => (
+              <Line
+                key={l.id}
+                name={
+                  <span>
+                    {l.id} · {l.acquired}
+                    <em>
+                      {l.quantity} units · Cost {fmt(l.basis, currency)}
+                    </em>
+                  </span>
+                }
+                value={
+                  l.value == null
+                    ? fmt(l.basis, currency)
+                    : fmt(l.value - l.basis, currency) + " unrealized"
+                }
+              />
+            ))}
+          </details>
+        ))}
     </div>
   );
 }
@@ -1329,7 +1558,7 @@ function PaymentTable({
     </div>
   );
 }
-function FamilyGraph({ s }: { s: State }) {
+function FamilyGraph({ s, call }: Props) {
   const f = s.family,
     t = f.totals;
   const account = (id: string) => s.accounts.find((a) => a.id === id);
@@ -1345,7 +1574,10 @@ function FamilyGraph({ s }: { s: State }) {
         ) : (
           <>
             <strong className="big">{fmt(t.net)}</strong>
-            <p>Across tracked accounts · USD · {date(s.day)}</p>
+            <p>
+              Across tracked accounts · USD · ledger date {date(s.day)}
+              {f.pricing.enabled ? " · quote dates below" : ""}
+            </p>
             <div className="fields">
               {Object.entries(f.owners).map(([owner, b]) => (
                 <div key={owner}>
@@ -1365,7 +1597,10 @@ function FamilyGraph({ s }: { s: State }) {
                             </em>
                           </span>
                         }
-                        value={fmt(a.balance, a.currency)}
+                        value={fmt(
+                          f.pricing.portfolio[a.id]?.value ?? a.balance,
+                          a.currency,
+                        )}
                       />
                     ))}
                 </div>
@@ -1379,6 +1614,13 @@ function FamilyGraph({ s }: { s: State }) {
               accounts enter net worth. Manual credit estimates are excluded.
             </p>
           </>
+        )}
+        {Object.keys(f.pricing.portfolio).length > 0 && (
+          <p>
+            {f.pricing.configured
+              ? "Quote requests are cached for five minutes. Prices may be delayed."
+              : "Statement pricing · set TWELVE_DATA_API_KEY on the server to enable optional quotes."}
+          </p>
         )}
         {f.combined.length > 0 && (
           <>
@@ -1403,15 +1645,23 @@ function FamilyGraph({ s }: { s: State }) {
           </>
         )}
         {s.accounts
-          .filter((a) => !a.closed && (a.holdings || a.schedule))
+          .filter((a) => !a.closed && (a.holdings?.length || a.schedule))
           .map((a) => (
             <section className="instrument" key={a.id}>
               <h3>
                 {a.owner} · {a.name} · {a.currency}
               </h3>
               <p>Statement through {a.through}</p>
-              {a.holdings && (
-                <PositionList items={a.holdings} currency={a.currency} />
+              {!!a.holdings?.length && (
+                <>
+                  <PositionList
+                    items={f.pricing.portfolio[a.id].holdings}
+                    currency={a.currency}
+                  />
+                  {f.pricing.portfolio[a.id].holdings.map((p) => (
+                    <HoldingControls key={p.symbol} a={a} p={p} call={call} />
+                  ))}
+                </>
               )}
               {a.schedule && (
                 <PaymentTable
@@ -1422,6 +1672,17 @@ function FamilyGraph({ s }: { s: State }) {
               )}
             </section>
           ))}
+        {s.accounts.map((a) => {
+          const sales = s.batches
+            .filter((b) => b.source === a.id && !b.undone)
+            .flatMap((b) => b.sales || []);
+          return sales.length ? (
+            <section key={a.id}>
+              <h3>{a.name} · Sales</h3>
+              <Realized sales={sales} currency={a.currency} />
+            </section>
+          ) : null;
+        })}
         {f.links.length > 0 && (
           <details>
             <summary>Likely transfers · {f.links.length}</summary>
@@ -1489,7 +1750,7 @@ function Wealth(p: Props) {
   const { s } = p;
   return (
     <>
-      <FamilyGraph s={s} />
+      <FamilyGraph {...p} />
       <div className="grid">
         <Forecast {...p} />
         <section className="panel">
@@ -1710,6 +1971,7 @@ type Discovery = {
     kind?: string;
     status?: string;
     holdings?: Omit<Holding, "value">[];
+    sales?: Omit<Sale, "gain" | "basis" | "acquired">[];
     snapshotOnly?: boolean;
     installments?: Pick<Installment, "day" | "principal" | "interest">[];
     apr?: string;
@@ -1964,6 +2226,7 @@ function Import({
     source: data?.source || "",
     new: { name, owner, kind, currency, opening: cents(opening) },
     holdings: info.holdings,
+    sales: info.sales,
     installments: info.installments,
     terms:
       debts.includes(type) && !info.installments && (data || !a?.schedule)
@@ -1980,7 +2243,7 @@ function Import({
   };
   async function preview() {
     const entries: Row[] = [...(data?.rows || [])];
-    if (info.snapshotOnly) {
+    if (info.snapshotOnly && info.holdings?.length) {
       const change =
         args.closing -
         (backfill
@@ -2005,6 +2268,7 @@ function Import({
     if (!j) return;
     setDetail({
       holdings: j.holdings,
+      sales: j.sales,
       contract: j.contract,
       schedule: j.schedule,
     });
@@ -2147,7 +2411,7 @@ function Import({
             Final statement · close account at zero
           </label>
         )}
-        {info.snapshotOnly && (
+        {info.snapshotOnly && !!info.holdings?.length && (
           <p>
             Holdings snapshot · any change from the starting value is proposed
             as Market. Include separate transfers in the file if money moved.
@@ -2184,6 +2448,9 @@ function Import({
         </>
       ) : (
         <>
+          {detail.sales && (
+            <Realized sales={detail.sales} currency={currency} />
+          )}
           {detail.holdings && (
             <PositionList items={detail.holdings} currency={currency} />
           )}
@@ -2530,7 +2797,7 @@ function Lab({ s, call, go }: Props) {
       clearTimeout(timer);
       active = false;
     };
-  }, [encoded, s.rev]);
+  }, [encoded, s.rev, JSON.stringify(s.family.base)]);
   const monthly =
     (s.family.base?.[2] || 0) -
     (s.family.base?.[6]?.[0]?.[0] || 0) +
@@ -2673,6 +2940,33 @@ function Lab({ s, call, go }: Props) {
               </p>
             </div>
           </div>
+          {preview?.result.positions && (
+            <details>
+              <summary>Holding projections · {years[horizon]} yr</summary>
+              <p>
+                Nominal USD · existing units after modeled withdrawals. New
+                contributions earn the scenario rate.
+              </p>
+              {s.accounts
+                .flatMap((a) =>
+                  (s.family.pricing.portfolio[a.id]?.holdings || []).map(
+                    (p) => ({ p, a }),
+                  ),
+                )
+                .map(({ p, a }, i) => (
+                  <Line
+                    key={a.id + p.symbol}
+                    name={
+                      <span>
+                        {p.symbol} · {a.name}
+                        <em>{(p.rate ?? plan.rate) / 100}% annual return</em>
+                      </span>
+                    }
+                    value={fmt(preview.result.positions![horizon][i])}
+                  />
+                ))}
+            </details>
+          )}
           <details key={reset}>
             <summary>
               Assumptions & additional changes <ChevronRight />
@@ -2681,8 +2975,9 @@ function Lab({ s, call, go }: Props) {
               Starts with tracked cash, investments and debt. Repeats this
               month’s contributions and residual adjusted for detected patterns.
               Scheduled loans use dated payments instead of repeating posted
-              payments. The selected investment return applies across holdings.
-              Positive changes add cash. Negative changes spend it.
+              payments. Rates set in Wealth override imported returns. Other
+              holdings use the scenario rate. Positive changes add cash.
+              Negative changes spend it.
             </p>
             <div className="fields">
               {(
