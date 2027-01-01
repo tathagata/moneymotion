@@ -368,7 +368,8 @@ def select_sheet(names, options):
     return selected
 
 
-def excel(raw, mapping, options):
+def excel(raw, mapping, options, table=None):
+    table = table or excel_table
     if raw.startswith(b"PK"):
         import mimetypes
         from zipfile import ZipFile
@@ -418,7 +419,7 @@ def excel(raw, mapping, options):
                     require(all(c.data_type not in ("e", "f") for c in row), "cells")
                     yield [cell_text(c.value) for c in row]
 
-            return excel_table(values(), mapping, options)
+            return table(values(), mapping, options)
         finally:
             book.close()
     import xlrd
@@ -453,7 +454,7 @@ def excel(raw, mapping, options):
                     )
                 yield row
 
-        return excel_table(legacy_rows(), mapping, options)
+        return table(legacy_rows(), mapping, options)
     finally:
         book.release_resources()
 
@@ -611,7 +612,7 @@ def pdf_row(line, columns, currencies, options):
     return [day, detail, change, "Review", "", ""], balance
 
 
-def pdf_statement(raw, mapping, options):
+def pdf_pages(raw, options):
     import pypdf
 
     pdf = pypdf.PdfReader(io.BytesIO(raw))
@@ -626,6 +627,11 @@ def pdf_statement(raw, mapping, options):
         require(text.strip(), "scan")
         require(len(text) <= 250000, "size")
         pages.append(text)
+    return pages
+
+
+def pdf_statement(raw, mapping, options):
+    pages = pdf_pages(raw, options)
     # Also accept an actual CSV table printed to PDF.
     lines = [x.strip() for text in pages for x in text.splitlines() if x.strip()]
     if lines[0].count(",") >= 2 and mapping.get("date", "date") in lines[0].split(","):
@@ -699,6 +705,93 @@ def pdf_statement(raw, mapping, options):
     return dict(rows=rows, info=info, currency=currency)
 
 
+# Masking for the optional remote extractor. Identical rules to the extractor service
+# (aws repo: services/statement_extractor/contract/redaction-vectors.json):
+# Luhn-valid 13-19 digit card numbers, optionally grouped by single spaces or hyphens,
+# and any contiguous run of 9+ digits. The last four digits stay readable.
+MASK = "•"
+CARD = re.compile(r"(?<![\d•])\d(?:[ -]?\d){12,18}(?![\d•])")
+LONG_NUMBER = re.compile(r"(?<![\d•])\d{9,}(?![\d•])")
+TEXT_LIMIT = 200_000
+
+
+def luhn(digits):
+    total = 0
+    for i, ch in enumerate(reversed(digits)):
+        n = int(ch) * (2 if i % 2 else 1)
+        total += n - 9 if n > 9 else n
+    return total % 10 == 0
+
+
+def number_spans(text):
+    spans = [
+        m.span()
+        for m in CARD.finditer(text)
+        if 13 <= len(re.sub(r"\D", "", m[0])) <= 19 and luhn(re.sub(r"\D", "", m[0]))
+    ]
+    spans.extend(m.span() for m in LONG_NUMBER.finditer(text))
+    merged = []
+    for start, end in sorted(spans):
+        if merged and start <= merged[-1][1]:
+            merged[-1] = (merged[-1][0], max(end, merged[-1][1]))
+        else:
+            merged.append((start, end))
+    return merged
+
+
+def mask(text):
+    out, last = [], 0
+    for start, end in number_spans(text):
+        chunk = text[start:end]
+        keep = sum(c.isdigit() for c in chunk) - 4
+        seen = 0
+        masked = []
+        for c in chunk:
+            if c.isdigit():
+                seen += 1
+                masked.append(c if seen > keep else MASK)
+            else:
+                masked.append(c)
+        out.extend([text[last:start], "".join(masked)])
+        last = end
+    out.append(text[last:])
+    return "".join(out)
+
+
+def unmasked_count(text):
+    return len(number_spans(text))
+
+
+def statement_text(raw, options):
+    """Masked plain text of a PDF or spreadsheet for the optional AI extractor.
+
+    Runs in the same sandbox and limits as the readers. CSV and OFX are excluded:
+    they already have exact local readers and column mapping.
+    """
+    require(0 < len(raw) <= 2_000_000, "size")
+    if raw.startswith(b"%PDF"):
+        text = "\n".join(pdf_pages(raw, options))
+    elif raw.startswith((b"PK", b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1")):
+
+        def as_text(rows, _mapping, _options):
+            lines = ["\t".join(c for c in row).rstrip() for row in rows]
+            return dict(text="\n".join(x for x in lines if x))
+
+        data = excel(raw, {}, options, table=as_text)
+        if "sheets" in data:
+            return data
+        text = data["text"]
+    else:
+        raise ImportProblem("layout")
+    # Keep column spacing: it is how debit and credit columns are told apart.
+    text = "\n".join(line.rstrip() for line in text.splitlines() if line.strip())
+    require(text, "scan")
+    require(len(text) <= TEXT_LIMIT, "size")
+    masked = mask(text)
+    require(unmasked_count(masked) == 0, "layout")
+    return dict(text=masked)
+
+
 def read_file(raw, mapping, options=None):
     options = options or {}
     require(0 < len(raw) <= 2_000_000, "size")
@@ -729,6 +822,9 @@ if __name__ == "__main__":
     data = json.load(sys.stdin)
     raw = base64.b64decode(data["file"], validate=True)
     try:
-        print(json.dumps(read_file(raw, data["mapping"], data.get("options"))))
+        if data.get("mode") == "text":
+            print(json.dumps(statement_text(raw, data.get("options") or {})))
+        else:
+            print(json.dumps(read_file(raw, data["mapping"], data.get("options"))))
     except ImportProblem as exc:
         print(json.dumps(dict(problem=str(exc))))

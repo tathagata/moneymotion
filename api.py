@@ -1,3 +1,4 @@
+import base64
 import csv
 import hashlib
 import io
@@ -22,6 +23,7 @@ import ledger as l
 import lots
 import market
 from engine import check, project, simulate, solve
+from parser import unmasked_count
 
 app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
 origin = os.environ.get("MM_ORIGIN", "http://127.0.0.1:8741")
@@ -243,6 +245,9 @@ def calculate(s, run, plan, preview=False):
 
 def execute(p, cookie, csrf):
     result = transactional(p, cookie, csrf)
+    if p["op"] == "convert" and isinstance(result, tuple):
+        # Remote extraction can take minutes. Never hold the writer lock for it.
+        return convert(*result[1:])
     if p["op"] == "refreshQuotes" and isinstance(result, list):
         # Authenticated symbols only. Do not hold the writer lock during HTTPS.
         market.refresh(result)
@@ -296,6 +301,7 @@ def transactional(p, cookie, csrf):
                 csrf=key,
                 rev=rev,
                 mfa=bool(s["members"].get(user, {}).get("otp")),
+                extractor=extractor_enabled(),
             )
         check(key == csrf, "Session changed. Reload.")
         if op == "logout":
@@ -310,6 +316,10 @@ def transactional(p, cookie, csrf):
             attempts.pop()
         if op == "refreshQuotes":
             return market.targets(s)
+        if op == "convert":
+            check(extractor_enabled(), "AI extraction is not configured")
+            check(isinstance(p.get("file"), str) and len(p["file"]) <= 2_800_000)
+            return ("convert", p["file"], statement_options(p))
         if op == "calendar":
             return l.calendar(run, s, p["month"])
         if op == "spendDay":
@@ -415,49 +425,8 @@ def transactional(p, cookie, csrf):
                 )
             )
             if op in ("preview", "discover"):
-                options = p.get("options", {})
-                check(
-                    isinstance(options, dict)
-                    and options.keys()
-                    <= {"currency", "order", "sheet", "year", "password"}
-                    and all(
-                        isinstance(v, str) and len(v) <= 256 for v in options.values()
-                    )
-                    and options.get("currency", "") in ("", "USD", "INR")
-                    and options.get("order", "") in ("", "MDY", "DMY")
-                    and (
-                        not options.get("year")
-                        or (options["year"].isdigit() and len(options["year"]) == 4)
-                    ),
-                    "Check statement settings",
-                )
-                if os.getenv("MM_INSTALLED"):
-                    from isolation import parse_isolated
-
-                    data = parse_isolated(p["file"], p["mapping"], options)
-                else:
-                    with tempfile.TemporaryDirectory() as tmp:
-                        result = subprocess.run(
-                            [sys.executable, "-I", str(l.ROOT / "parser.py")],
-                            input=json.dumps(
-                                dict(
-                                    file=p["file"],
-                                    mapping=p["mapping"],
-                                    options=options,
-                                )
-                            ),
-                            text=True,
-                            stdout=subprocess.PIPE,
-                            stderr=subprocess.DEVNULL,
-                            cwd=tmp,
-                            env={},
-                            timeout=7,
-                        )
-                        check(
-                            result.returncode == 0,
-                            "Unsupported format. Check mapping, ISO dates and decimal amounts.",
-                        )
-                        data = json.loads(result.stdout)
+                options = statement_options(p)
+                data = parse_file(p["file"], p["mapping"], options)
                 if "problem" in data or "sheets" in data:
                     check(op == "discover", "Check statement settings")
                     return data
@@ -674,6 +643,134 @@ async def api(request: Request):
         return JSONResponse(
             dict(error=msg or "Request declined. Check inputs or sign in again."), 400
         )
+
+
+def statement_options(p):
+    options = p.get("options", {})
+    check(
+        isinstance(options, dict)
+        and options.keys() <= {"currency", "order", "sheet", "year", "password"}
+        and all(isinstance(v, str) and len(v) <= 256 for v in options.values())
+        and options.get("currency", "") in ("", "USD", "INR")
+        and options.get("order", "") in ("", "MDY", "DMY")
+        and (
+            not options.get("year")
+            or (options["year"].isdigit() and len(options["year"]) == 4)
+        ),
+        "Check statement settings",
+    )
+    return options
+
+
+def parse_file(file, mapping, options, mode=None):
+    if os.getenv("MM_INSTALLED"):
+        from isolation import parse_isolated
+
+        return parse_isolated(file, mapping, options, mode)
+    request = dict(file=file, mapping=mapping, options=options)
+    if mode:
+        request["mode"] = mode
+    with tempfile.TemporaryDirectory() as tmp:
+        result = subprocess.run(
+            [sys.executable, "-I", str(l.ROOT / "parser.py")],
+            input=json.dumps(request),
+            text=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            cwd=tmp,
+            env={},
+            timeout=7,
+        )
+    check(
+        result.returncode == 0,
+        "Unsupported format. Check mapping, ISO dates and decimal amounts.",
+    )
+    return json.loads(result.stdout)
+
+
+# Optional AI extraction (Bedrock, zero data retention). Off unless configured: the
+# installed supervisor passes MM_EXTRACTOR_FD only when extractor.json exists; local
+# development uses MM_EXTRACTOR_URL/MM_EXTRACTOR_REGION/AWS_PROFILE directly.
+AI_PROBLEMS = {
+    "credentials": "aiLogin",
+    "unredacted_numbers": "aiMask",
+    "config": "aiConfig",
+}
+AI_ENV = ("MM_EXTRACTOR_URL", "MM_EXTRACTOR_REGION", "AWS_PROFILE", "HOME")
+
+
+def extractor_enabled():
+    if os.getenv("MM_INSTALLED"):
+        return bool(os.getenv("MM_EXTRACTOR_FD"))
+    return not demo and bool(os.getenv("MM_EXTRACTOR_URL"))
+
+
+def remote_extract(text, hints):
+    if os.getenv("MM_INSTALLED"):
+        from isolation import extract_isolated
+
+        return extract_isolated(text, hints)
+    result = subprocess.run(
+        [sys.executable, "-I", str(l.ROOT / "extractor.py")],
+        input=json.dumps(dict(text=text, hints=hints)),
+        text=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+        env={k: os.environ[k] for k in AI_ENV if k in os.environ},
+        timeout=300,
+    )
+    return (
+        json.loads(result.stdout)
+        if result.returncode == 0
+        else {"error": "unavailable"}
+    )
+
+
+def convert(file, options):
+    """Statement -> masked text (isolated parser) -> AI rows -> CSV for normal review.
+
+    The CSV goes back through discover, preview, reconciliation and confirmation exactly
+    like a bank export, so AI output is never posted without the same checks.
+    """
+    data = parse_file(file, {}, options, mode="text")
+    if "problem" in data or "sheets" in data:
+        return data
+    text = data.get("text")
+    check(isinstance(text, str) and text and not unmasked_count(text))
+    hints = {k: options[k] for k in ("currency", "year") if options.get(k)}
+    result = remote_extract(text, hints)
+    if "error" in result:
+        return dict(problem=AI_PROBLEMS.get(result["error"], "aiFailed"))
+    if result.get("status") == "summary_only":
+        return dict(problem="summary")
+    rows = result.get("rows")
+    if result.get("status") != "ok" or not isinstance(rows, list) or not rows:
+        return dict(problem="noRows")
+    currency = result.get("currency")
+    if currency not in ("USD", "INR"):
+        currency = options.get("currency")
+    if currency not in ("USD", "INR"):
+        return dict(problem="currency")
+    balances = {
+        k: result[k + "_balance"]
+        for k in ("opening", "closing")
+        if isinstance(result.get(k + "_balance"), str)
+    }
+    out = io.StringIO()
+    w = csv.writer(out, lineterminator="\n")
+    w.writerow(["date", "description", "amount", "currency", *balances])
+    for row in rows:
+        check(
+            isinstance(row, list)
+            and len(row) == 3
+            and all(isinstance(x, str) for x in row)
+        )
+        w.writerow([*row, currency, *balances.values()])
+    return dict(
+        file=base64.b64encode(out.getvalue().encode()).decode(),
+        rows=len(rows),
+        reconciled=result.get("reconciled"),
+    )
 
 
 def safe(e):

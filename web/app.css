@@ -1244,3 +1244,18 @@ label.dial input[type="number"] {
   opacity: 0;
   cursor: pointer;
 }
+/* Beats .readback > div:not(.fields), which lays out direct children as flex rows. */
+.readback.fileReview > div.aiOffer {
+  display: block;
+  margin-top: 14px;
+  padding: 12px 14px;
+  border: 1px solid #baccc7;
+  border-radius: 10px;
+  background: #fff;
+}
+.readback.fileReview > div.aiOffer p {
+  margin: 6px 0 10px;
+}
+.readback.aiResult {
+  border-left: 4px solid #8a4b12;
+}

@@ -2,7 +2,19 @@
 name="moneymotion"
 version="0.1.0"
 requires-python=">=3.12,<3.13"
-dependencies=["fastapi","uvicorn","argon2-cffi","cryptography","defusedxml","pypdf","openpyxl","xlrd","pyotp","psycopg[binary]"]
+dependencies=[
+    "fastapi",
+    "uvicorn",
+    "argon2-cffi",
+    "cryptography",
+    "defusedxml",
+    "pypdf",
+    "openpyxl",
+    "xlrd",
+    "pyotp",
+    "psycopg[binary]",
+    "botocore>=1.45,<2",
+]
 [dependency-groups]
 dev=["pytest","httpx","hypothesis","ruff"]
 [tool.ruff.lint]

@@ -72,6 +72,21 @@ To rotate keys after suspected exposure, stop the app, preserve the existing key
 For optional off-site protection read [the S3 runbook](../vault/README.md). Until the owner enables it and verifies restore, backups on this Mac alone do not protect against losing the machine.
 
 
+## Optional AI extraction
+
+For statements the local readers cannot handle, MoneyMotion can ask Claude on your own AWS account to extract the transactions. It is off until you set it up and you choose it per file. Read [the boundary and what leaves the Mac](../SECURITY.md#optional-ai-statement-extraction) first.
+
+1. Deploy the extractor from the aws repository (`docs/statement-extractor.md`) and note its `function_url`.
+2. Add the `moneymotion-extractor` AWS profile from that guide and run `aws sso login --profile moneymotion-sso`. Sessions expire; the app asks you to sign in again when needed.
+3. With the app closed, create the config with owner-only permissions:
+
+       umask 077
+       printf '{"url": "%s", "region": "us-east-1", "profile": "moneymotion-extractor"}\n' "$FUNCTION_URL" > "$MM/extractor.json"
+
+4. Open the app. When a statement cannot be read, choose **Extract with AI**. The result opens as a CSV marked as extracted by AI. Check every date, amount and sign, then confirm as usual.
+
+Installing this release is not a normal `ctl update`: it adds `botocore` to the runtime lock, which `ctl update` refuses, and it changes the supervisor (`controller.py`, `isolation.py`) in `control`. It needs a one-time reviewed upgrade script in the style of `native/upgrade_excel.py` that backs up, installs the locked wheels additively into `runtime-env`, replaces the two supervisor files, and then promotes the release. That script is not written yet.
+
 ## Original Mac installation upgrade
 
 Fresh installs include Excel readers. For the original Mac installation only, the reviewed one-time upgrade adds three locked reader packages without replacing existing libraries, the controller or the database. Run make setup and make review-local on a trusted copy to cache the wheels and review the digest. Quit MoneyMotion, set APPROVED to the reviewed digest and use the MM variable defined above.

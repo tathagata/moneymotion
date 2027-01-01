@@ -164,6 +164,7 @@ type State = {
   csrf: string;
   user: string;
   demo: boolean;
+  extractor?: boolean;
   day: string;
   accounts: Account[];
   cash: number | null;
@@ -2081,7 +2082,32 @@ const importHints: Record<string, string> = {
   alignment:
     "The debit and credit columns or running balances don’t line up. Use an Excel export to verify the signs.",
   size: "Use a file up to 2 MB, 30 PDF pages and 10,000 transactions.",
+  aiLogin:
+    "Your AWS sign-in has expired. Run aws sso login for the MoneyMotion profile, then try AI extraction again.",
+  aiMask:
+    "Some account numbers could not be masked, so nothing was sent. Use the bank’s Excel or CSV export.",
+  aiConfig:
+    "AI extraction is not set up correctly on this Mac. Check extractor.json.",
+  aiFailed:
+    "AI extraction didn’t return usable transactions. Try again or use the bank’s Excel or CSV export.",
 };
+const aiRetry = [
+  "layout",
+  "noRows",
+  "incomplete",
+  "alignment",
+  "workbook",
+  "aiLogin",
+  "aiFailed",
+];
+function encode(f: File) {
+  return new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result).split(",")[1]);
+    reader.onerror = () => reject(reader.error);
+    reader.readAsDataURL(f);
+  });
+}
 type ReadOptions = {
   currency?: string;
   order?: string;
@@ -2102,7 +2128,8 @@ function InboxFiles({
     [sheets, list] = use<string[]>([]),
     [issue, report] = use(""),
     [reading, busy] = use(false),
-    [reverse, flip] = use(false);
+    [reverse, flip] = use(false),
+    [aiFrom, fromAi] = use("");
   const file = files[0];
   const binary = file && /\.(pdf|xlsx?)$/i.test(file.name);
   useEffect(() => {
@@ -2123,7 +2150,41 @@ function InboxFiles({
     "date",
     "mixed",
   ].includes(issue);
+  // Offer AI only where local readers failed on layout, never for scans or passwords.
+  const aiEligible =
+    !!s.extractor &&
+    !!file &&
+    !aiFrom &&
+    /\.(pdf|xlsx?)$/i.test(file.name) &&
+    aiRetry.includes(issue);
+  async function convert() {
+    if (!file) return;
+    busy(true);
+    try {
+      const response = await call("convert", {
+        file: await encode(file),
+        options,
+      });
+      if (response?.file) {
+        const bytes = Uint8Array.from(atob(response.file), (c) =>
+          c.charCodeAt(0),
+        );
+        const source = file.name;
+        next(
+          new File([bytes], source.replace(/\.[^.]+$/, "") + " (AI).csv", {
+            type: "text/csv",
+          }),
+        );
+        fromAi(source);
+      } else report(response?.problem || "aiFailed");
+    } catch {
+      report("aiFailed");
+    } finally {
+      busy(false);
+    }
+  }
   function next(replacement?: File) {
+    fromAi("");
     set(undefined);
     report("");
     list([]);
@@ -2139,12 +2200,7 @@ function InboxFiles({
     busy(true);
     report("");
     try {
-      const body = await new Promise<string>((resolve, reject) => {
-        const reader = new FileReader();
-        reader.onload = () => resolve(String(reader.result).split(",")[1]);
-        reader.onerror = () => reject(reader.error);
-        reader.readAsDataURL(f);
-      });
+      const body = await encode(f);
       const response = await call("discover", {
         file: body,
         mapping,
@@ -2175,15 +2231,17 @@ function InboxFiles({
       : data.rows;
     return (
       <>
-        {binary && entries.length > 0 && (
-          <section className="readback">
+        {(binary || aiFrom) && entries.length > 0 && (
+          <section className={aiFrom ? "readback aiResult" : "readback"}>
             <h3>
               {entries.length.toLocaleString()} transactions{" "}
               {options.sheet && " · " + options.sheet}
             </h3>
             <p>
-              Check dates and signs against your statement. Nothing has been
-              posted.
+              {aiFrom
+                ? `Extracted by AI from ${aiFrom}. Check every date, amount and sign against the statement. `
+                : "Check dates and signs against your statement. "}
+              Nothing has been posted.
             </p>
             {entries.slice(0, 3).map(([d, m, v], i) => (
               <div key={i}>
@@ -2366,6 +2424,20 @@ function InboxFiles({
                       />
                     </label>
                   )}
+                </div>
+              )}
+              {aiEligible && (
+                <div className="aiOffer">
+                  <strong>Try AI extraction</strong>
+                  <p>
+                    Card and account numbers are masked on this Mac first. Only
+                    the masked text goes to Claude in your own AWS Bedrock
+                    project, which keeps no copy. You review every row before
+                    anything is saved.
+                  </p>
+                  <button className="primary" onClick={convert}>
+                    Extract with AI
+                  </button>
                 </div>
               )}
               <footer className="fileActions">

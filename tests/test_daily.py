@@ -273,3 +273,125 @@ def test_first_launch_in_browser(home):
             4,
             750,
         )
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS sandbox required")
+@pytest.mark.parametrize("configured", [False, True])
+def test_ai_extraction_end_to_end_offline(
+    home, tmp_path_factory, monkeypatch, configured
+):
+    """Real supervisor, sandboxes, text-mode parser and extractor child. No network:
+    the throwaway ~/.aws has no credentials, so the request stops before any call."""
+    from test_statements import pdf
+
+    root, build = home
+    user = tmp_path_factory.mktemp("user")
+    (user / ".aws" / "sso" / "cache").mkdir(parents=True)
+    (user / ".aws" / "config").write_text("[profile mm]\nregion = us-east-1\n")
+    monkeypatch.setattr(c, "USER_HOME", user)
+    if configured:
+        config = root / "extractor.json"
+        config.write_text(
+            json.dumps(
+                {
+                    "url": "https://abcdefghijklmnopqrstuvwxyz012345.lambda-url.us-east-1.on.aws/",
+                    "region": "us-east-1",
+                    "profile": "mm",
+                }
+            )
+        )
+        config.chmod(0o600)
+    c.promote(root, build.name)
+    token = c.activate(root)
+    statement = pdf(
+        [
+            "Example Bank   Account 123456789012",
+            "2026-06-01   Coffee shop            5.25        94.75",
+        ]
+    )
+    with c.serve(root, build) as (_, ctx, proc):
+        cookie = ""
+
+        def request(op, state=None, **data):
+            nonlocal cookie
+            connection = http.client.HTTPSConnection(
+                "127.0.0.1", 18742, context=ctx, timeout=60
+            )
+            headers = {
+                "Origin": "https://127.0.0.1:18742",
+                "Content-Type": "application/json",
+            }
+            if cookie:
+                headers["Cookie"] = cookie
+            if state:
+                headers["X-CSRF"] = state["csrf"]
+            body = dict(op=op, rev=state["rev"] if state else None, **data)
+            connection.request("POST", "/api", json.dumps(body), headers)
+            response = connection.getresponse()
+            result = json.loads(response.read())
+            if response.getheader("set-cookie"):
+                cookie = response.getheader("set-cookie").split(";")[0]
+            connection.close()
+            return response.status, result
+
+        request("login", user="Owner", password="invented family password", token=token)
+        _, state = request("state")
+        assert state["extractor"] is configured
+        file = base64.b64encode(statement).decode()
+        status, discovered = request("discover", state, file=file, mapping={})
+        assert discovered.get("problem") == "layout"
+        status, converted = request("convert", state, file=file, options={})
+        if configured:
+            assert (status, converted) == (200, {"problem": "aiLogin"})
+        else:
+            assert status == 400 and "not configured" in converted["error"]
+        # The optional worker never weakens the ledger: still readable and unchanged.
+        assert request("state")[1]["accounts"] == []
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS sandbox required")
+def test_ai_offer_in_browser(home, tmp_path_factory, monkeypatch):
+    import hashlib
+    import subprocess
+
+    from cryptography import x509
+    from cryptography.hazmat.primitives import serialization
+    from test_statements import pdf
+
+    root, build = home
+    user = tmp_path_factory.mktemp("user")
+    (user / ".aws" / "sso" / "cache").mkdir(parents=True)
+    (user / ".aws" / "config").write_text("[profile mm]\nregion = us-east-1\n")
+    monkeypatch.setattr(c, "USER_HOME", user)
+    config = root / "extractor.json"
+    config.write_text(
+        json.dumps(
+            {
+                "url": "https://abcdefghijklmnopqrstuvwxyz012345.lambda-url.us-east-1.on.aws/",
+                "region": "us-east-1",
+                "profile": "mm",
+            }
+        )
+    )
+    config.chmod(0o600)
+    token = c.activate(root)
+    statement = pdf(
+        ["Example Bank", "2026-06-01   Coffee shop            5.25        94.75"]
+    )
+    with c.serve(root, build):
+        cert_path = next((root / "runtime").glob("*/server.pem"))
+        cert = x509.load_pem_x509_certificate(cert_path.read_bytes())
+        spki = cert.public_key().public_bytes(
+            serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo
+        )
+        pin = base64.b64encode(hashlib.sha256(spki).digest()).decode()
+        subprocess.run(
+            ["node", "tests/ai.mjs"],
+            check=True,
+            input=json.dumps(
+                dict(token=token, pin=pin, pdf=base64.b64encode(statement).decode())
+            ).encode(),
+            timeout=45,
+        )
+    with closing(storage.connect(c.database(root), readonly=True)) as db:
+        assert db.execute("select count(*) from journal").fetchone() == (0,)

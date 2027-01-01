@@ -31,7 +31,8 @@ import recovery  # noqa:E402
 import storage  # noqa:E402
 
 HOME = Path.home() / "Library/Application Support/MoneyMotion"
-FILES = "api.py engine.py family.py instruments.py lots.py ledger.py market.py parser.py storage.py isolation.py daily_server.py schema.sql web/index.html dist/app.css dist/app.js".split()
+USER_HOME = Path.home()  # ~/.aws for the optional AI extractor
+FILES = "api.py engine.py family.py instruments.py lots.py ledger.py market.py parser.py extractor.py storage.py isolation.py daily_server.py schema.sql web/index.html dist/app.css dist/app.js".split()
 PYTHON = Path(sys.executable)
 PORT = 8742
 
@@ -288,6 +289,18 @@ def serve(root, build):
             target=isolation.worker, args=(parent, build, PYTHON), daemon=True
         )
         worker.start()
+        # Optional AI extraction: off unless the owner created extractor.json.
+        extractor = isolation.extractor_config(root / "extractor.json")
+        passed = [child.fileno()]
+        if extractor:
+            ai_parent, ai_child = socket.socketpair()
+            env["MM_EXTRACTOR_FD"] = str(ai_child.fileno())
+            passed.append(ai_child.fileno())
+            threading.Thread(
+                target=isolation.extractor_worker,
+                args=(ai_parent, build, PYTHON, extractor, USER_HOME),
+                daemon=True,
+            ).start()
         try:
             with subprocess.Popen(
                 [
@@ -301,11 +314,13 @@ def serve(root, build):
                 ],
                 env=env,
                 cwd=work,
-                pass_fds=(child.fileno(),),
+                pass_fds=tuple(passed),
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.DEVNULL,
             ) as process:
                 child.close()
+                if extractor:
+                    ai_child.close()
                 try:
                     ctx = ssl.create_default_context(cafile=str(work / "server.pem"))
                     for _ in range(100):
