@@ -1,6 +1,14 @@
 # Evaluation record
 
-Local demo GO. Public source NO-GO. Artifact release NO-GO. Private financial use NO-GO.
+Local desktop installation and synthetic private workflow verified. Public source and artifact publication remain NO-GO. Independent assurance for sensitive financial use, physical native window inspection and live off-site recovery remain outstanding. Do not use the browser demos with real data.
+
+## Desktop release evidence
+
+The private Mac installation has its own stable data directory, supervisor and locked interpreter environment. Tested with a pinned HTTPS browser session, first owner enrollment, logout, repeat login, session removal on encrypted restore, parser denial of sentinel reads, outbound socket denial, locking, tamper and incompatible schema rejection, failed readiness, update freeze, three successive synthetic releases and rollback retaining subsequent revisions. The macOS window launched and the server served its pinned assets. Automated native visual inspection was unavailable. Tests use an alternate loopback port.
+
+The isolated vault suite exercised a real encrypted SQLite round trip with the S3 API simulated by Moto. The bucket template passed cfn-lint. No AWS calls, account changes, retained objects or live cloud claims. Check the dedicated [S3 runbook](../vault/README.md). CI is defined, not activated. Local checks do not establish provenance or protected branches. Mac ad hoc signing is not Apple notarization. The browser demo evidence below predates this release.
+
+The clean source archive passed 51 application tests, two simulated vault tests, desktop and phone browser checks, a disposable MCP Apps and legacy UI session and the recovery rehearsal. The rebuilt local ARM64 synthetic image passed a high and critical vulnerability scan and a read-only startup test with no network. The image includes no desktop supervisor or backup transport. These are local checks, not evidence of a hosted run or permission to publish.
 
 Native FastAPI, one transactional SQLite writer, bundled React/TypeScript and a separate PostgreSQL Compose demo. SQLite keeps the native Mac path independent of Docker. One household per installation avoids shared tenant queries. PostgreSQL uses a transaction advisory lock. schema.sql initializes tables idempotently. No forward migration track for future incompatible schemas yet.
 
@@ -22,9 +30,9 @@ Scenario engine v4 starts with tracked cash, investments and debt. It adjusts mo
 - Local Docker Desktop ARM64 build and loopback login plus PostgreSQL decision smoke passed. No AWS deployment. Local rehearsal verified backup round trip, wrong key, tampering, existing-file refusal, schema restart and interrupted SQL rollback.
 - Gitleaks found no recognized secrets across five reachable commits. A separate history check flagged possible financial references in legacy categories, process and historical index.html. Keep source quarantined for owner review. The local kit omits legacy history.
 
-## Remaining work and release checklist
+## Historical demo limitations and release checklist
 
-Next security test is an isolated parser escape assessment with synthetic sentinel files and denied outbound access. Current subprocess has a clean environment, temporary directory, CPU and wall timeout, Linux address-space cap and PDF page cap. It shares host file permissions. Mac worker memory and network isolation, encrypted temporary storage verification, TLS activation and physical device tests are outstanding. No OCR, arbitrary bank layouts or pending transition matching. Duplicate IDs are strict. Same-day memo and amount matches require review. Files are confirmed separately. See README for matching and recurrence coverage. Original file hashes and a detailed split editor remain open.
+The demo parser and installed Mac parser have separate trust boundaries. Current subprocess has a clean environment, temporary directory, CPU and wall timeout, Linux address-space cap and PDF page cap. It shares host file permissions. Mac worker memory and network isolation, encrypted temporary storage verification, TLS activation and physical device tests are outstanding. No OCR, arbitrary bank layouts or pending transition matching. Duplicate IDs are strict. Same-day memo and amount matches require review. Files are confirmed separately. See README for matching and recurrence coverage. Original file hashes and a detailed split editor remain open.
 
 Wealth includes loan schedules, holdings, and optional total position costs. Payroll waterfalls, corporate actions, historical FX bridge, budget bands, realized outcomes, comprehensive reminders, variable asset/debt paths and richer sensitivity tools remain open. AI is disabled. Synthetic MCP Apps and legacy card tests are available. See [dashboard notes](overview.md). The optional native quote adapter sends configured tickers to Twelve Data. See SECURITY.md.
 

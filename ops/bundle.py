@@ -11,16 +11,22 @@ web/index.html web/app.tsx web/app.css web/style.d.ts tests/browser.mjs tests/sm
 mcp_report.py tests/test_mcp_report.py mcp/package.json mcp/package-lock.json mcp/server.js mcp/card.html mcp/card.js mcp/format.js mcp/test.js mcp/config.js
 docs/overview.md ops/card.mjs ops/mcp-preview.mjs tests/mcp.mjs
 docs/mcp-local.md docs/mcp-security.md docs/api-prompts.md
-ops/nginx.conf ops/bundle.py docs/operations.md docs/progress.md""".split()
+ops/nginx.conf ops/bundle.py ops/boundary.py ops/check_mcp.py docs/daily.md
+native/install.py native/upgrade_excel.py native/MoneyMotion.swift controller.py daily_server.py isolation.py storage.py tests/owner.mjs tests/test_daily.py tests/test_statements.py
+vault/bucket.yaml vault/README.md vault/pyproject.toml vault/uv.lock vault/s3.py vault/test_s3.py
+.github/workflows/verify.yml .github/dependabot.yml docs/operations.md docs/progress.md""".split()
     + ["MoneyMotion Demo.command"]
 )
 
 
 def bundle():
-    target = Path("../MoneyMotion-local.zip")
+    target = Path("../MoneyMotion-daily.zip")
     with ZipFile(target, "w", compression=ZIP_DEFLATED) as z:
         for file in files:
-            if Path(file).is_symlink():
+            if (
+                Path(file).resolve() != Path(file).absolute()
+                or not Path(file).is_file()
+            ):
                 raise ValueError()
             z.write(file, "MoneyMotion/" + file)
     with ZipFile(target) as z:

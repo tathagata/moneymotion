@@ -13,7 +13,6 @@
 !pyproject.toml
 !package.json
 !package-lock.json
-!web
 !web/app.tsx
 !web/app.css
 !web/index.html

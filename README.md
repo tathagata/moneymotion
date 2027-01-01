@@ -1,8 +1,22 @@
 # MoneyMotion on a Mac
 
+## Private desktop installation
+
+Open MoneyMotion in your user Applications folder. Choose a unique owner password in the Mac window. Read the [daily use, releases and recovery guide](docs/daily.md) before entering records. Keep the recovery key and identity files on a separate protected offline medium. The [S3 vault](vault/README.md) is disabled until you provision and verify it independently. Never enter real data into the demonstration website.
+
+For a new Mac with FileVault enabled, developer tools, Homebrew Python 3.12, Node 22 and uv, use a fresh trusted copy and run the following once.
+
+    make setup
+    node_modules/.bin/playwright install chromium
+    make install-local
+
+Run make status-local to check the installed version. Keep application updates separate from the household home. Never reset or delete an existing installation to solve a failed update.
+
+## Synthetic demo only
+
 A local household finance demo. Use invented data only. The demo opens as Alex and lets anyone with local access switch to Sam. No bank connections, telemetry or funds transfers.
 
-## Quick start
+### Demo quick start
 
 On a Mac mini with Docker Desktop running, extract the local kit, open Terminal in MoneyMotion and run
 
@@ -42,6 +56,15 @@ The columns after id are optional. Repeat identical metadata on every row. OFX b
 - Today recomputes household cash and the 30-day outlook after confirmation. What-if recalculates deterministic comparisons from current cash and month-to-date flows while retaining original simulations and solver results. Future bills, assumptions and targets remain user-managed. Wealth shows detected patterns and statement payments.
 - Accounts support USD and INR. Wealth groups each account under its owner and counts shared accounts once. Balances come from reviewed statements. Optional market quotes are available on the native server. There is no automatic bank sync or folder monitoring.
 
+## PDF and Excel statements
+
+In **Statements**, choose one file per account, or drop a batch and review the files in order. Check the first entries, dates, currency and sign convention. Select an existing account or create one, verify its statement period and balances, then choose **Review entries**. Check categories and repeated purchases before **Confirm statement**. Cancel or skip to leave the journal untouched.
+
+- **Excel** accepts .xlsx and .xls. Select a visible worksheet if prompted. Use a single table with a Date column, a Description column and either Amount or separate Debit and Credit columns. Posting Date, Narration, Withdrawal and Deposit are examples of recognized headings. Map unusual headers under CSV and Excel column names. Use real date cells or text dates. Keep identifiers as text to preserve zeros. Use values-only sheets. Formulas in .xlsx are rejected and .xls uses saved values. No macros are executed. Remove workbook protection, external links and total rows first.
+- **PDF** accepts searchable text tables with one transaction per line, a full date, description and a signed amount with two decimals. A header identifying a final running balance or aligned debit and credit columns is supported. Every page needs readable transactions. A PDF password is used only for the current read. Scans, rotated or wrapped tables, pages of legal terms and complex layouts may require a spreadsheet export. No OCR service is used.
+- Dollar and rupee symbols or an explicit USD or INR column identify the currency. For ambiguous dates, choose month-first or day-first. Supply a missing year only for a single-year PDF. Check for sign reversal on credit card statements.
+- Limits are 2 MB per file, 30 PDF pages, 10,000 transactions and 3 MB per review request. Split large files into consecutive statement periods. No cloud service receives the upload from the installed Mac app.
+
 ## Debt, investments and recurring payments
 
 Use one file per account and statement. CSV and text PDF support all seven account kinds. XML OFX/QFX supports bank and card STMTTRN records. For a card, use CCACCTFROM with FI/FID or FI/ORG and ACCTID for repeat matching. Convert loan and investment exports to the CSV contract below. The optional limit, payment and due fields are repeated on every row. Amounts use the statement currency. Use positive limits and next payments, with the due date after the statement end.
@@ -64,7 +87,7 @@ The reserve includes estimated cash outflows and confirmed income. Estimated end
 
 ## Investment positions and loan contracts
 
-Use these synthetic CSV examples in Statements. A text PDF must contain the same CSV layout. XML investment and loan statements are unsupported. Keep account metadata identical across rows. Preview the positions or payment table before confirming. Wealth shows the current breakdown. Undo restores the preceding snapshot and forecasts.
+Use these synthetic CSV examples in Statements. A printed CSV table is also accepted as a searchable PDF. XML investment and loan statements are unsupported. Keep account metadata identical across rows. Preview the positions or payment table before confirming. Wealth shows the current breakdown. Undo restores the preceding snapshot and forecasts.
 
 ### Holdings
 
@@ -131,7 +154,7 @@ Use UTF-8 with ISO dates, decimal point, signed movements, explicit USD or INR a
     2026-06-01,Synthetic payroll,1000.00,Income,USD,pay1
     2026-06-02,Synthetic books,-25.50,Spend,USD,b1
 
-CSV headers can be remapped per account. XML OFX/QFX needs a single CURDEF, STMTTRN records with DTPOSTED, NAME or MEMO, TRNAMT, FITID. Choose categories during review. Text PDFs must extract as a single CSV with one header, at most 10 pages. Scanned files and legacy SGML are unsupported. Stay below 2 MB per file, 3 MB per request and 10,000 rows per confirmation. Split large statements into consecutive periods. The server checks accepted rows again. Original files are discarded.
+CSV headers can be remapped per account. XML OFX/QFX needs a single CURDEF, STMTTRN records with DTPOSTED, NAME or MEMO, TRNAMT, FITID. Choose categories during review. Searchable PDF statements may contain up to 30 pages. See the statement guide above. Scanned files and legacy SGML are unsupported. Stay below 2 MB per file, 3 MB per request and 10,000 rows per confirmation. Split large statements into consecutive periods. The server checks accepted rows again. Original files are discarded.
 
 ## Checks
 

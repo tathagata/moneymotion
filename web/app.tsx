@@ -19,6 +19,8 @@ import {
   ArrowDownLeft,
   ArrowUpRight,
   ShieldCheck,
+  FileText,
+  CircleAlert,
   X,
 } from "lucide-react";
 import "./app.css";
@@ -259,6 +261,13 @@ function Logo() {
   );
 }
 function App() {
+  const [unclaimed, setup] = use(false);
+  const activation =
+    unclaimed &&
+    (window as Window & { __moneyMotionActivation?: string })
+      .__moneyMotionActivation;
+  const [ownerPassword, enterPassword] = use("");
+
   const [s, set] = use<State>(),
     [page, go] = use(0),
     [mask, hide] = use(false),
@@ -281,12 +290,15 @@ function App() {
       if (r.status === 401) {
         set(undefined);
         if (j.demo) return call("login", { user: "Alex" });
+        setup(j.unclaimed === true);
         auth(true);
         return;
       }
       if (!r.ok) throw Error(j.error || "Unable to load");
       if (op === "state") {
         set(j);
+        setup(false);
+        enterPassword("");
         auth(false);
       } else if (op === "logout" || op === "mfa") {
         location.reload();
@@ -378,27 +390,78 @@ function App() {
             className="panel narrow"
             onSubmit={(e) => {
               e.preventDefault();
-              call("login", Object.fromEntries(new FormData(e.currentTarget)));
+              const data = Object.fromEntries(new FormData(e.currentTarget));
+              if (activation && data.password !== ownerPassword) {
+                fail("Passwords do not match.");
+                return;
+              }
+              call(
+                "login",
+                activation
+                  ? {
+                      user: "Owner",
+                      password: data.password,
+                      token: activation,
+                    }
+                  : data,
+              );
             }}
           >
-            <h1>Private household</h1>
-            <select name="user" aria-label="Member">
-              <option>Owner</option>
-              <option>Partner</option>
-            </select>
-            {["password", "code", "token"].map((k, i) => (
-              <label key={k}>
-                {
-                  [
-                    "Password · minimum 14 characters",
-                    "Authenticator code if enrolled",
-                    "Activation code on first use",
-                  ][i]
-                }
-                <input name={k} type="password" required={!i} />
-              </label>
-            ))}
-            <button className="primary">Sign in</button>
+            <h1>
+              {activation ? "Create your household" : "Private household"}
+            </h1>
+            {activation ? (
+              <>
+                <p>
+                  This Mac stores both adults’ accounts, balances and statements
+                  together. Choose a unique owner password. This setup window
+                  expires in 15 minutes. Reopen the app for a new window.
+                </p>
+                <label>
+                  Owner password · at least 14 characters
+                  <input
+                    name="password"
+                    type="password"
+                    autoComplete="new-password"
+                    required
+                    minLength={14}
+                    maxLength={128}
+                  />
+                </label>
+                <label>
+                  Confirm password
+                  <input
+                    type="password"
+                    autoComplete="new-password"
+                    value={ownerPassword}
+                    onChange={(e) => enterPassword(e.target.value)}
+                    required
+                  />
+                </label>
+              </>
+            ) : (
+              <>
+                <select name="user" aria-label="Member">
+                  <option>Owner</option>
+                  <option>Partner</option>
+                </select>
+                {["password", "code", "token"].map((k, i) => (
+                  <label key={k}>
+                    {
+                      [
+                        "Password · minimum 14 characters",
+                        "Authenticator code if enrolled",
+                        "Activation code on first use",
+                      ][i]
+                    }
+                    <input name={k} type="password" required={!i} />
+                  </label>
+                ))}
+              </>
+            )}
+            <button className="primary">
+              {activation ? "Create owner account" : "Sign in"}
+            </button>
           </form>
         ) : (
           "Loading household…"
@@ -1814,7 +1877,11 @@ function Statements(p: Props) {
     <>
       <section className="panel">
         <h2>Monthly inbox</h2>
-        <p>Evaluation only. Use invented statements.</p>
+        <p>
+          {s.demo
+            ? "Evaluation only. Use invented statements."
+            : "Review every balance before confirming. Original files are discarded."}
+        </p>
         <InboxFiles {...p} a={a} choose={choose} />
         <h3>Family accounts</h3>
         {s.accounts.map((x) => (
@@ -1981,6 +2048,47 @@ type Discovery = {
     due?: string;
   };
 };
+const importHints: Record<string, string> = {
+  sheet: "Choose a visible worksheet with one transaction table.",
+  columns:
+    "Check the header names below. Use Date, Description and either Amount or separate Debit and Credit columns.",
+  workbook:
+    "Open the workbook in Excel and save an unprotected, values-only .xlsx copy without macros or external links.",
+  cells:
+    "The sheet has formulas, errors or unsupported cells. Paste the transaction table as values into a new workbook.",
+  order: "Choose the date order printed on this statement.",
+  date: "Check the transaction dates and remove any summary rows from the table.",
+  year: "These dates have no year. Enter the year only if all entries are in the same year.",
+  amount:
+    "Check amounts for missing values, conflicting signs or more than two decimal places.",
+  currency: "Choose the currency shown on this statement.",
+  mixed:
+    "Choose the matching currency. Each file must use only USD or only INR.",
+  password:
+    "Enter the PDF password to unlock it on this Mac. It won’t be saved.",
+  scan: "At least one page has no readable text. Use a searchable PDF or export transaction activity as Excel or CSV.",
+  summary:
+    "This PDF shows spending totals. I couldn’t find individual dated transactions. Download transaction activity for one account as CSV or Excel, or choose a statement with itemized purchases.",
+  noRows:
+    "No dated transactions were found. Choose a statement with dates, descriptions and amounts, or export individual transactions as Excel or CSV.",
+  failed:
+    "The reader stopped before it could return a preview. Check the file and try again.",
+  incomplete:
+    "Some dated rows could not be read. To avoid skipping entries, use a complete transaction export in Excel or CSV.",
+
+  layout:
+    "The transaction table couldn’t be read reliably. Try a searchable PDF with dates and amounts on each line, or a spreadsheet export.",
+  alignment:
+    "The debit and credit columns or running balances don’t line up. Use an Excel export to verify the signs.",
+  size: "Use a file up to 2 MB, 30 PDF pages and 10,000 transactions.",
+};
+type ReadOptions = {
+  currency?: string;
+  order?: string;
+  sheet?: string;
+  year?: string;
+  password?: string;
+};
 function InboxFiles({
   s,
   call,
@@ -1989,73 +2097,156 @@ function InboxFiles({
 }: Props & { a?: Account; choose: (id: string) => void }) {
   const [files, pick] = use<File[]>([]),
     [data, set] = use<Discovery>(),
-    [mapping, map] = use(a?.mapping || {});
+    [mapping, map] = use(a?.mapping || {}),
+    [options, configure] = use<ReadOptions>({}),
+    [sheets, list] = use<string[]>([]),
+    [issue, report] = use(""),
+    [reading, busy] = use(false),
+    [reverse, flip] = use(false);
   const file = files[0];
+  const binary = file && /\.(pdf|xlsx?)$/i.test(file.name);
   useEffect(() => {
     map(a?.mapping || {});
   }, [a]);
-  function next() {
+  const pdfFile = file && /\.pdf$/i.test(file.name);
+  const blocked =
+    ["scan", "summary", "noRows", "size", "incomplete", "alignment"].includes(
+      issue,
+    ) || !!(pdfFile && issue === "layout");
+  const correction = [
+    "year",
+    "order",
+    "currency",
+    "sheet",
+    "password",
+    "columns",
+    "date",
+    "mixed",
+  ].includes(issue);
+  function next(replacement?: File) {
     set(undefined);
-    pick(files.slice(1));
+    report("");
+    list([]);
+    configure({});
+    flip(false);
+    pick(replacement ? [replacement, ...files.slice(1)] : files.slice(1));
   }
-  async function read(f: File) {
-    if (f.size > 2000000) {
-      alert("Maximum 2 MB per file");
+  async function read(f: File, settings: ReadOptions) {
+    if (f.size > 2000000 || !f.size) {
+      report("size");
       return;
     }
-    const file = await new Promise<string>((resolve, reject) => {
-      const r = new FileReader();
-      r.onload = () => resolve(String(r.result).split(",")[1]);
-      r.onerror = () => reject(r.error);
-      r.readAsDataURL(f);
-    }).catch(() => {
-      alert("Cannot read file");
-    });
-    if (file) set((await call("discover", { file, mapping })) || undefined);
+    busy(true);
+    report("");
+    try {
+      const body = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result).split(",")[1]);
+        reader.onerror = () => reject(reader.error);
+        reader.readAsDataURL(f);
+      });
+      const response = await call("discover", {
+        file: body,
+        mapping,
+        options: settings,
+      });
+      if (response?.sheets) {
+        list(response.sheets);
+        report("sheet");
+      } else if (response?.problem) {
+        report(response.problem);
+      } else if (response) {
+        set(response);
+        report("");
+        configure({ ...settings, password: undefined });
+      } else report("failed");
+    } catch {
+      report("failed");
+    } finally {
+      busy(false);
+    }
   }
   useEffect(() => {
-    if (file) read(file);
+    if (file) read(file, {});
   }, [file]);
-  if (data)
+  if (data) {
+    const entries: Row[] = reverse
+      ? data.rows.map(([d, m, v, k, c, i]) => [d, m, -v, k, c, i])
+      : data.rows;
     return (
-      <RouteStatement
-        key={s.rev}
-        {...{ s, call, data, mapping }}
-        name={file.name}
-        cancel={next}
-        done={(id) => {
-          choose(id);
-          next();
-        }}
-      />
+      <>
+        {binary && entries.length > 0 && (
+          <section className="readback">
+            <h3>
+              {entries.length.toLocaleString()} transactions{" "}
+              {options.sheet && " · " + options.sheet}
+            </h3>
+            <p>
+              Check dates and signs against your statement. Nothing has been
+              posted.
+            </p>
+            {entries.slice(0, 3).map(([d, m, v], i) => (
+              <div key={i}>
+                <span>
+                  {date(d)} · {m}
+                </span>
+                <b>{fmt(v, data.currency)}</b>
+              </div>
+            ))}
+            <div>
+              <strong>Net movement</strong>
+              <strong>
+                {fmt(
+                  entries.reduce((total, r) => total + r[2], 0),
+                  data.currency,
+                )}
+              </strong>
+            </div>
+            {!data.info.holdings &&
+              !data.info.installments &&
+              !data.info.sales && (
+                <label>
+                  <input
+                    type="checkbox"
+                    checked={reverse}
+                    onChange={(e) => flip(e.target.checked)}
+                  />{" "}
+                  Reverse signs if the bank lists purchases as positive
+                </label>
+              )}
+            {/\.xls$/i.test(file.name) && (
+              <p>
+                Legacy Excel uses saved values. Check that formulas were up to
+                date.
+              </p>
+            )}
+            <button
+              onClick={() => {
+                set(undefined);
+                flip(false);
+              }}
+            >
+              Change import settings
+            </button>
+          </section>
+        )}
+        <RouteStatement
+          key={s.rev + "-" + reverse}
+          {...{ s, call, mapping }}
+          data={{ ...data, rows: entries }}
+          name={file.name}
+          cancel={next}
+          done={(id) => {
+            choose(id);
+            next();
+          }}
+        />
+      </>
     );
+  }
   return (
     <>
-      <details>
-        <summary>CSV column names</summary>
-        <div className="fields">
-          {"date description amount category currency id"
-            .split(" ")
-            .map((k) => (
-              <Field
-                key={k}
-                title={k}
-                type="text"
-                v={mapping[k] ?? k}
-                set={(v) => map({ ...mapping, [k]: v })}
-              />
-            ))}
-        </div>
-      </details>
-      {file ? (
-        <>
-          <p>
-            {file.name} · {files.length} pending
-          </p>
-          <button onClick={() => read(file)}>Retry file</button>
-          <button onClick={next}>Skip file</button>
-        </>
-      ) : (
+      {!file && (
         <label
           className="drop"
           onDragOver={(e) => e.preventDefault()}
@@ -2064,14 +2255,167 @@ function InboxFiles({
             pick([...e.dataTransfer.files]);
           }}
         >
-          <Upload /> Drop statements or choose files
+          <span>
+            <Upload size={19} /> Drop statements or choose files
+          </span>
           <input
             type="file"
             multiple
+            accept=".pdf,.xlsx,.xls,.csv,.ofx,.qfx,.xml,.txt"
             onChange={(e) => pick([...(e.target.files || [])])}
           />
-          CSV, XML OFX/QFX or text PDF · review each file separately
+          <small>PDF · Excel (.xlsx, .xls) · CSV · XML OFX/QFX</small>
+          <small>Up to 2 MB each. Files are reviewed one at a time.</small>
         </label>
+      )}
+      {file && (
+        <section
+          className={
+            "readback fileReview" + (issue && !reading ? " attention" : "")
+          }
+          aria-busy={reading}
+        >
+          <header className="fileStatus" role="status">
+            {issue ? <CircleAlert size={20} /> : <FileText size={20} />}
+            <strong>
+              {reading
+                ? "Reading statement…"
+                : !issue
+                  ? "Import settings"
+                  : correction
+                    ? "Needs your input"
+                    : "Couldn’t import this file"}
+            </strong>
+            {files.length > 1 && <span>{files.length - 1} more in queue</span>}
+          </header>
+          <h3>{file.name}</h3>
+          {!reading && (
+            <>
+              {issue && <p>{importHints[issue] || importHints.layout}</p>}
+              {issue && (
+                <p className="unchanged">No transactions were added.</p>
+              )}
+              {!blocked && (binary || issue) && (
+                <div className="fields">
+                  {sheets.length > 0 && (
+                    <label>
+                      Worksheet
+                      <select
+                        value={options.sheet || ""}
+                        onChange={(e) =>
+                          configure({ ...options, sheet: e.target.value })
+                        }
+                      >
+                        <option value="">Select a sheet</option>
+                        {sheets.map((n) => (
+                          <option key={n}>{n}</option>
+                        ))}
+                      </select>
+                    </label>
+                  )}
+                  <label>
+                    Statement currency
+                    <select
+                      value={options.currency || ""}
+                      onChange={(e) =>
+                        configure({ ...options, currency: e.target.value })
+                      }
+                    >
+                      <option value="">From statement</option>
+                      <option>USD</option>
+                      <option>INR</option>
+                    </select>
+                  </label>
+                  <label>
+                    Date order
+                    <select
+                      value={options.order || ""}
+                      onChange={(e) =>
+                        configure({ ...options, order: e.target.value })
+                      }
+                    >
+                      <option value="">Detect</option>
+                      <option value="MDY">Month / Day</option>
+                      <option value="DMY">Day / Month</option>
+                    </select>
+                  </label>
+                  {/\.pdf$/i.test(file.name) && (
+                    <label>
+                      Year if missing
+                      <input
+                        inputMode="numeric"
+                        maxLength={4}
+                        placeholder="YYYY"
+                        value={options.year || ""}
+                        onChange={(e) =>
+                          configure({ ...options, year: e.target.value })
+                        }
+                      />
+                    </label>
+                  )}
+                  {issue === "password" && (
+                    <label>
+                      PDF password
+                      <input
+                        type="password"
+                        autoComplete="off"
+                        value={options.password || ""}
+                        onChange={(e) =>
+                          configure({ ...options, password: e.target.value })
+                        }
+                      />
+                    </label>
+                  )}
+                </div>
+              )}
+              <footer className="fileActions">
+                {!blocked && (
+                  <button
+                    className="primary"
+                    disabled={!!(sheets.length && !options.sheet)}
+                    onClick={() => read(file, options)}
+                  >
+                    Retry file
+                  </button>
+                )}
+                <label
+                  className={blocked ? "replaceFile mainAction" : "replaceFile"}
+                >
+                  <Upload size={16} /> Choose another file
+                  <input
+                    type="file"
+                    accept=".pdf,.xlsx,.xls,.csv,.ofx,.qfx,.xml,.txt"
+                    onChange={(e) => {
+                      const f = e.target.files?.[0];
+                      if (f) next(f);
+                    }}
+                  />
+                </label>
+                <button onClick={() => next()}>
+                  {files.length > 1 ? "Skip file" : "Remove file"}
+                </button>
+              </footer>
+            </>
+          )}
+        </section>
+      )}
+      {!pdfFile && (
+        <details open={issue === "columns" || undefined}>
+          <summary>CSV and Excel column names</summary>
+          <div className="fields">
+            {"date description amount debit credit category currency id"
+              .split(" ")
+              .map((k) => (
+                <Field
+                  key={k}
+                  title={k}
+                  type="text"
+                  v={mapping[k] ?? k}
+                  set={(v) => map({ ...mapping, [k]: v })}
+                />
+              ))}
+          </div>
+        </details>
       )}
     </>
   );
@@ -2461,12 +2805,38 @@ function Import({
               apr={detail.contract?.apr}
             />
           )}
+          {rows.some((r) => !options.includes(r[3])) && (
+            <div className="readback">
+              <p>
+                Choose a category for each unassigned transaction before
+                confirming.
+              </p>
+              {options.includes("Spend") &&
+                rows.some((r) => r[2] < 0 && !options.includes(r[3])) && (
+                  <button
+                    onClick={() =>
+                      edit(
+                        rows.map((r) =>
+                          r[2] < 0 && !options.includes(r[3])
+                            ? [r[0], r[1], r[2], "Spend", r[4], r[5]]
+                            : r,
+                        ),
+                      )
+                    }
+                  >
+                    Mark unassigned outflows as Spend
+                  </button>
+                )}
+            </div>
+          )}
           {rows.map((r, n) => (
             <div className="line" key={n}>
               <span>
                 {r[0]} · {r[1]} · {fmt(r[2], r[4] === "INR" ? "INR" : "USD")}{" "}
                 {warn.includes(n) && " · Possible duplicate"}
-                {invalid.includes(n) && " · Check ID, currency and category"}
+                {invalid.includes(n) &&
+                  !options.includes(r[3]) &&
+                  " · Choose category"}
               </span>
               <select
                 aria-label={"Category " + n}
@@ -2513,6 +2883,7 @@ function Import({
             disabled={
               !closing ||
               sum !== args.closing ||
+              rows.some((r) => !options.includes(r[3])) ||
               (!a && (!opening || !name.trim()))
             }
             onClick={async () => {

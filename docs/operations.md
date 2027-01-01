@@ -1,4 +1,6 @@
-# Local operations
+# Legacy browser evaluation
+
+For the installed desktop application, use [daily operations](daily.md). The commands below apply to synthetic developer environments and use different paths and trust settings. Do not point them at a daily ledger.
 
 ## Private evaluation with synthetic data
 

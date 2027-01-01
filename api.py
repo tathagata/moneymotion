@@ -45,6 +45,10 @@ def today():
 
 @app.middleware("http")
 async def boundary(request, call_next):
+    if os.getenv("MM_INSTALLED") and (
+        request.method not in ("GET", "POST") or request.url.query
+    ):
+        return Response(status_code=403)
     if request.url.scheme != origin.split(":")[0]:
         return Response(status_code=403)
     if request.headers.get("host") != origin.split("//")[1]:
@@ -71,13 +75,16 @@ async def boundary(request, call_next):
 
 @app.get("/")
 def home():
-    return FileResponse("web/index.html")
+    return FileResponse("web/index.html", media_type="text/html")
 
 
 @app.get("/{asset}")
 def static(asset: str):
     if asset in ("app.js", "app.css"):
-        return FileResponse("dist/" + asset)
+        return FileResponse(
+            "dist/" + asset,
+            media_type="text/css" if asset.endswith(".css") else "text/javascript",
+        )
     return Response(status_code=404)
 
 
@@ -258,7 +265,9 @@ def transactional(p, cookie, csrf):
             now(),
         ).fetchone()
         if not session:
-            return JSONResponse(dict(demo=demo), 401)
+            return JSONResponse(
+                dict(demo=demo, unclaimed=not demo and "Owner" not in s["members"]), 401
+            )
         user, key = session
         if op == "state":
             public = {
@@ -389,91 +398,129 @@ def transactional(p, cookie, csrf):
             check(
                 isinstance(p["mapping"], dict)
                 and all(
-                    k in ["date", "description", "amount", "currency", "category", "id"]
+                    k
+                    in [
+                        "date",
+                        "description",
+                        "amount",
+                        "currency",
+                        "category",
+                        "id",
+                        "debit",
+                        "credit",
+                    ]
                     and isinstance(v, str)
                     and len(v) <= 100
                     for k, v in p["mapping"].items()
                 )
             )
             if op in ("preview", "discover"):
-                with tempfile.TemporaryDirectory() as tmp:
-                    result = subprocess.run(
-                        [sys.executable, "-I", str(l.ROOT / "parser.py")],
-                        input=json.dumps(dict(file=p["file"], mapping=p["mapping"])),
-                        text=True,
-                        stdout=subprocess.PIPE,
-                        stderr=subprocess.DEVNULL,
-                        cwd=tmp,
-                        env={},
-                        timeout=7,
+                options = p.get("options", {})
+                check(
+                    isinstance(options, dict)
+                    and options.keys()
+                    <= {"currency", "order", "sheet", "year", "password"}
+                    and all(
+                        isinstance(v, str) and len(v) <= 256 for v in options.values()
                     )
-                    check(
-                        result.returncode == 0,
-                        "Unsupported format. Check mapping, ISO dates and decimal amounts.",
-                    )
-                    data = json.loads(result.stdout)
-                    rows, info = data["rows"], data["info"]
-                    institution = info.get("institution", "")
-                    number = info.pop("account_id", "")
-                    source = ""
-                    if (
-                        institution
-                        and len(number) > 4
-                        and not any(ch in number for ch in "*•")
-                        and not number.casefold().startswith("xx")
-                        and "xxxx" not in number.lower()
-                    ):
-                        source = hashkey(json.dumps([institution.casefold(), number]))
-                    if op == "discover":
-                        currency = (
-                            data["currency"] if "currency" in data else rows[0][4]
-                        )
-                        check(
-                            currency in ("USD", "INR"),
-                            "Use one supported currency per file",
-                        )
-                        match = next(
-                            (
-                                x
-                                for x in s["accounts"]
-                                if source and x.get("source") == source
-                            ),
-                            None,
-                        )
-                        check(
-                            not match or match["currency"] == currency,
-                            "Currency differs from the linked account",
-                        )
-                        check(
-                            not match
-                            or not info.get("kind")
-                            or match["kind"] == info["kind"],
-                            "Account type differs from the linked account",
-                        )
-                        if info.get("holdings"):
-                            positions = instruments.holdings(
-                                info["holdings"], info.get("closing")
-                            )
-                            info["closing"] = sum(x["value"] for x in positions)
-                        elif info.get("sales"):
-                            info.setdefault("closing", 0)
+                    and options.get("currency", "") in ("", "USD", "INR")
+                    and options.get("order", "") in ("", "MDY", "DMY")
+                    and (
+                        not options.get("year")
+                        or (options["year"].isdigit() and len(options["year"]) == 4)
+                    ),
+                    "Check statement settings",
+                )
+                if os.getenv("MM_INSTALLED"):
+                    from isolation import parse_isolated
 
-                        return dict(
-                            rows=rows,
-                            info=info,
-                            source=source,
-                            match=match["id"] if match else "",
-                            currency=currency,
+                    data = parse_isolated(p["file"], p["mapping"], options)
+                else:
+                    with tempfile.TemporaryDirectory() as tmp:
+                        result = subprocess.run(
+                            [sys.executable, "-I", str(l.ROOT / "parser.py")],
+                            input=json.dumps(
+                                dict(
+                                    file=p["file"],
+                                    mapping=p["mapping"],
+                                    options=options,
+                                )
+                            ),
+                            text=True,
+                            stdout=subprocess.PIPE,
+                            stderr=subprocess.DEVNULL,
+                            cwd=tmp,
+                            env={},
+                            timeout=7,
                         )
-                    a = l.get(s["accounts"], p["id"])
+                        check(
+                            result.returncode == 0,
+                            "Unsupported format. Check mapping, ISO dates and decimal amounts.",
+                        )
+                        data = json.loads(result.stdout)
+                if "problem" in data or "sheets" in data:
+                    check(op == "discover", "Check statement settings")
+                    return data
+                rows, info = data["rows"], data["info"]
+                institution = info.get("institution", "")
+                number = info.pop("account_id", "")
+                source = ""
+                if (
+                    institution
+                    and len(number) > 4
+                    and not any(ch in number for ch in "*•")
+                    and not number.casefold().startswith("xx")
+                    and "xxxx" not in number.lower()
+                ):
+                    source = hashkey(json.dumps([institution.casefold(), number]))
+                if op == "discover":
+                    currency = data["currency"] if "currency" in data else rows[0][4]
                     check(
-                        not source or a.get("source") == source,
-                        "Use statement discovery to link this account",
+                        currency in ("USD", "INR"),
+                        "Use one supported currency per file",
                     )
+                    match = next(
+                        (
+                            x
+                            for x in s["accounts"]
+                            if source and x.get("source") == source
+                        ),
+                        None,
+                    )
+                    check(
+                        not match or match["currency"] == currency,
+                        "Currency differs from the linked account",
+                    )
+                    check(
+                        not match
+                        or not info.get("kind")
+                        or match["kind"] == info["kind"],
+                        "Account type differs from the linked account",
+                    )
+                    if info.get("holdings"):
+                        positions = instruments.holdings(
+                            info["holdings"], info.get("closing")
+                        )
+                        info["closing"] = sum(x["value"] for x in positions)
+                    elif info.get("sales"):
+                        info.setdefault("closing", 0)
+
                     return dict(
                         rows=rows,
-                        **l.inspect(run, a, rows, p["start"], p["end"], p["closing"]),
+                        info=info,
+                        source=source,
+                        match=match["id"] if match else "",
+                        currency=currency,
                     )
+                a = l.get(s["accounts"], p["id"])
+                check(
+                    not source or a.get("source") == source,
+                    "Use statement discovery to link this account",
+                )
+                return dict(
+                    rows=rows,
+                    **l.inspect(run, a, rows, p["start"], p["end"], p["closing"]),
+                )
             created = not p["id"]
             if created:
                 new = p["new"]

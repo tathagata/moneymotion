@@ -1153,3 +1153,94 @@ label.dial input[type="number"] {
   background: #eef7f4;
   color: #184d43;
 }
+.drop span {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: #105e51;
+  font-size: 16px;
+  font-weight: 650;
+}
+.drop small {
+  display: block;
+  font-size: 13px;
+  color: #48645f;
+}
+.drop input {
+  margin: 12px 0;
+  max-width: 100%;
+}
+.readback {
+  margin: 14px 0;
+  padding: 16px;
+  border-radius: 12px;
+  background: #f1f7f5;
+  overflow-wrap: anywhere;
+}
+.readback h3 {
+  margin: 0 0 4px;
+}
+.readback > div:not(.fields) {
+  display: flex;
+  justify-content: space-between;
+  gap: 16px;
+  border-bottom: 1px solid #d9e5e1;
+  padding: 8px 0;
+}
+.readback > div b,
+.readback > div strong {
+  white-space: nowrap;
+}
+.readback .fields {
+  margin-top: 12px;
+}
+.readback label {
+  display: block;
+  margin: 10px 0;
+}
+.fileReview .fileStatus {
+  gap: 8px;
+}
+.fileReview.attention .fileStatus {
+  color: #8a4b12;
+}
+.fileReview .fileStatus span {
+  margin-left: auto;
+  font-size: 13px;
+  color: #596f6c;
+}
+.fileReview .fileActions {
+  position: static;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 14px;
+  font-size: 14px;
+}
+.fileReview .replaceFile {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+  padding: 10px;
+  border-radius: 10px;
+  font-weight: 600;
+  color: #116c5e;
+  cursor: pointer;
+}
+.fileReview .replaceFile:hover {
+  background: #e3f3ee;
+}
+.fileReview .replaceFile.mainAction {
+  background: #106e60;
+  color: white;
+  padding: 12px 18px;
+}
+.fileReview .replaceFile input {
+  position: absolute;
+  inset: 0;
+  opacity: 0;
+  cursor: pointer;
+}

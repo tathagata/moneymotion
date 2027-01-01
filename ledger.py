@@ -24,7 +24,15 @@ def uid():
 @contextmanager
 def transaction():
     pg = os.getenv("DATABASE_URL")
-    if pg:
+    if os.getenv("MM_INSTALLED"):
+        import storage
+
+        if pg:
+            raise ValueError("Private server cannot connect to external database")
+        db = storage.connect(os.environ["MM_DB"])
+        storage.verify_schema(db)
+        db.execute("begin immediate")
+    elif pg:
         import psycopg
 
         db = psycopg.connect(pg)

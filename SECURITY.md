@@ -1,6 +1,9 @@
 # Boundary and retention
 
-Synthetic evaluation only. Keep the service on loopback. One installation is one household. Both members can see all sources, transactions, policies, comments, scenarios and exports. Separate households need separate OS accounts, origins and data stores. Local admins, malware and an unlocked browser can read the ledger. Log out and lock the Mac. Use FileVault including temporary and swap storage, encrypted Time Machine and offline recovery keys. No public ingress. Report issues privately with invented reproductions.
+The browser demos are for synthetic evaluation only. See [installed Mac security and recovery](docs/daily.md) for the separately managed private desktop app and [the optional backup account](vault/README.md) for AWS isolation. The following demo guidance does not grant public deployment approval. The desktop app uses ephemeral certificate pinning, authenticated local access, isolated statement parsing, and no outbound network access from the app server. The backup controller sees plaintext in memory and owns the recovery key. Protect the entire OS account.
+
+## Demo and shared household boundaries
+ Keep the service on loopback. One installation is one household. Both members can see all sources, transactions, policies, comments, scenarios and exports. Separate households need separate OS accounts, origins and data stores. Local admins, malware and an unlocked browser can read the ledger. Log out and lock the Mac. Use FileVault including temporary and swap storage, encrypted Time Machine and offline recovery keys. No public ingress. Report issues privately with invented reproductions.
 
 Browser → same-origin API → bounded parser → reviewed preview → transactional journal → calculations → browser. Originals are discarded, previews live in browser memory, ledger history and comments persist until the installation is deleted. Undo appends compensating entries. Remove exports separately and expire backup copies under your own retention schedule. Keep backups and recovery keys separate. Losing both the installed data and the recovery key is irreversible.
 

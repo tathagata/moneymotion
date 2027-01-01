@@ -16,7 +16,7 @@ def money(s):
 
 
 def parse(raw, mapping):
-    return statement(raw, mapping)["rows"]
+    return read_file(raw, mapping)["rows"]
 
 
 def statement(raw, mapping):
@@ -225,6 +225,500 @@ def describe(rows, info):
     return dict(rows=rows, info=info)
 
 
+# The installed sandbox grants the worker access to this file only. All readers
+# feed the same statement and ledger validation path used for CSV.
+class ImportProblem(ValueError):
+    pass
+
+
+def require(condition, code="layout"):
+    if not condition:
+        raise ImportProblem(code)
+
+
+def normalized(value):
+    return re.sub(r"[^a-z0-9]", "", value.lower())
+
+
+ALIASES = {
+    "date": "date transactiondate trandate transdate txndate postingdate posteddate postdate valuedate posted",
+    "description": "description transactiondescription details transactiondetails narration particulars merchant payee memo remarks transactionremarks",
+    "amount": "amount transactionamount txnamount netamount signedamount",
+    "debit": "debit debits debitamt debitamount withdrawalamount withdrawal withdrawals withdrawalamt moneyout paidout dr",
+    "credit": "credit credits creditamt creditamount depositamount deposit deposits depositamt moneyin paidin cr",
+    "currency": "currency currencycode ccy",
+    "category": "category",
+    "id": "id transactionid fitid reference referenceid referencenumber referenceno",
+}
+DATE = r"(?:\d{4}[-/.]\d{1,2}[-/.]\d{1,2}|\d{1,2}[-/.]\d{1,2}(?:[-/.](?:\d{4}|\d{2}))?|(?:\d{1,2}[- ]+[a-zA-Z]{3,9}|[a-zA-Z]{3,9} +\d{1,2})[,]?[- ]+(?:\d{4}|\d{2}))"
+
+
+def posted(value, options):
+    text = value.strip()
+    require(re.fullmatch(DATE, text), "date")
+    fields = re.split(r"[-/. ,]+", text)
+    if len(fields[0]) == 4 and fields[0].isdigit():
+        y, m, d = map(int, fields)
+    else:
+        a, b = fields[:2]
+        require(len(fields) == 3 or options.get("year"), "year")
+        y = int(fields[2] if len(fields) == 3 else options["year"])
+        if len(fields) == 2:
+            require(1000 <= y <= 9999, "year")
+        if y < 100:
+            y += 2000
+        if a.isalpha() or b.isalpha():
+            name, day = (a, b) if a.isalpha() else (b, a)
+            names = "january february march april may june july august september october november december".split()
+            matches = [n for n, x in enumerate(names, 1) if name.lower() in (x, x[:3])]
+            require(matches, "date")
+            m, d = matches[0], int(day)
+        else:
+            a, b = int(a), int(b)
+            order = options.get("order")
+            require(order or a > 12 or b > 12 or a == b, "order")
+            m, d = (b, a) if order == "DMY" or (not order and a > 12) else (a, b)
+    try:
+        return date(y, m, d).isoformat()
+    except ValueError:
+        raise ImportProblem("date") from None
+
+
+def decimal_text(cents):
+    return format(Decimal(cents) / 100, ".2f")
+
+
+def amount(value, currencies):
+    text = value.strip().upper().replace("−", "-")
+    for token, currency in [("₹", "INR"), ("INR", "INR"), ("USD", "USD"), ("$", "USD")]:
+        if token in text:
+            currencies.add(currency)
+            text = text.replace(token, "", 1).strip()
+    suffix = re.search(r"(CR|DR|[+-])$", text)
+    if suffix:
+        text = text[: suffix.start()].strip()
+    negative = text.startswith("-") or (text.startswith("(") and text.endswith(")"))
+    if text.startswith("(") and text.endswith(")"):
+        text = text[1:-1].strip()
+    elif text.startswith(("-", "+")):
+        text = text[1:].strip()
+    if suffix:
+        require(not negative or suffix[1] in ("DR", "-"), "amount")
+        negative = suffix[1] in ("DR", "-")
+    require(
+        re.fullmatch(
+            r"(?:\d{1,10}|\d{1,3}(?:,\d{3})+|\d{1,2}(?:,\d{2})+,\d{3})(?:\.\d{1,2})?",
+            text,
+        ),
+        "amount",
+    )
+    value = money(text.replace(",", ""))
+    return -value if negative else value
+
+
+def currency_for(currencies, options):
+    if options.get("currency"):
+        currencies.add(options["currency"])
+    require(currencies, "currency")
+    require(len(currencies) == 1 and currencies <= {"USD", "INR"}, "mixed")
+    return next(iter(currencies))
+
+
+def headers(row, mapping):
+    fields = [normalized(x) for x in row]
+    result = {}
+    for name, aliases in ALIASES.items():
+        for alias in [normalized(mapping.get(name, "")), *aliases.split()]:
+            if alias and alias in fields:
+                require(fields.count(alias) == 1, "columns")
+                result[name] = fields.index(alias)
+                break
+    if (
+        not {"date", "description"} <= result.keys()
+        or not {"amount", "credit", "debit"} & result.keys()
+    ):
+        return None
+    require(len(set(result.values())) == len(result), "columns")
+    require(
+        not ("amount" in result and ("credit" in result or "debit" in result)),
+        "columns",
+    )
+    return result
+
+
+def cell_text(value):
+    if value is None:
+        return ""
+    if isinstance(value, date):
+        return value.isoformat()[:10]
+    if isinstance(value, float):
+        return format(Decimal(str(value)).normalize(), "f")
+    require(isinstance(value, (str, int)) and not isinstance(value, bool), "cells")
+    text = str(value).strip()
+    require(len(text) <= 2048, "cells")
+    return text
+
+
+def select_sheet(names, options):
+    require(0 < len(names) <= 32 and all(0 < len(n) <= 128 for n in names), "sheet")
+    if len(names) > 1 and not options.get("sheet"):
+        return None
+    selected = options.get("sheet") or names[0]
+    require(selected in names, "sheet")
+    return selected
+
+
+def excel(raw, mapping, options):
+    if raw.startswith(b"PK"):
+        import mimetypes
+        from zipfile import ZipFile
+
+        # Use the standard library MIME table in the worker. Apache configuration
+        # and other host files are intentionally outside its read permissions.
+        if not mimetypes.inited:
+            mimetypes.knownfiles = []
+            mimetypes.init(files=[])
+        import openpyxl
+
+        with ZipFile(io.BytesIO(raw)) as archive:
+            entries = archive.infolist()
+            require(
+                len(entries) <= 512 and sum(x.file_size for x in entries) <= 24_000_000,
+                "size",
+            )
+            require(
+                len({x.filename for x in entries}) == len(entries)
+                and "xl/workbook.xml" in archive.namelist(),
+                "workbook",
+            )
+            require(
+                not any(
+                    x.flag_bits & 1
+                    or x.filename.lower().endswith(".bin")
+                    or x.filename.startswith("xl/externalLinks/")
+                    for x in entries
+                ),
+                "workbook",
+            )
+        book = openpyxl.load_workbook(
+            io.BytesIO(raw), read_only=True, data_only=False, keep_links=False
+        )
+        try:
+            names = [s.title for s in book.worksheets if s.sheet_state == "visible"]
+            name = select_sheet(names, options)
+            if name is None:
+                return dict(sheets=names)
+            sheet = book[name]
+            # Ignore inaccurate dimensions. Read actual rows with a hard width cap.
+            sheet.reset_dimensions()
+
+            def values():
+                for n, row in enumerate(sheet.iter_rows()):
+                    require(n < 10100 and len(row) <= 128, "size")
+                    require(all(c.data_type not in ("e", "f") for c in row), "cells")
+                    yield [cell_text(c.value) for c in row]
+
+            return excel_table(values(), mapping, options)
+        finally:
+            book.close()
+    import xlrd
+
+    book = xlrd.open_workbook(file_contents=raw, on_demand=True, logfile=io.StringIO())
+    try:
+        names = [
+            n
+            for i, n in enumerate(book.sheet_names())
+            if book.sheet_by_index(i).visibility == 0
+        ]
+        name = select_sheet(names, options)
+        if name is None:
+            return dict(sheets=names)
+        sheet = book.sheet_by_name(name)
+        require(sheet.ncols <= 128 and sheet.nrows <= 10100, "size")
+
+        def legacy_rows():
+            for n in range(sheet.nrows):
+                row = []
+                for c in sheet.row(n):
+                    require(
+                        c.ctype not in (xlrd.XL_CELL_ERROR, xlrd.XL_CELL_BOOLEAN),
+                        "cells",
+                    )
+                    row.append(
+                        cell_text(
+                            xlrd.xldate_as_datetime(c.value, book.datemode)
+                            if c.ctype == xlrd.XL_CELL_DATE
+                            else c.value
+                        )
+                    )
+                yield row
+
+        return excel_table(legacy_rows(), mapping, options)
+    finally:
+        book.release_resources()
+
+
+def excel_table(records, mapping, options):
+    fields = None
+    currencies = set()
+    rows = []
+    total_chars = 0
+    metadata = "institution account_id account_name owner kind start end opening closing status limit payment due apr remaining_months symbol quantity price cost_basis annual_return lot_id acquired proceeds principal interest".split()
+    for i, record in enumerate(records):
+        if not any(record):
+            continue
+        if not fields:
+            require(i < 50, "columns")
+            fields = headers(record, mapping)
+            if fields:
+                keys = [normalized(x) for x in record]
+                extra = {
+                    k: keys.index(normalized(k))
+                    for k in metadata
+                    if normalized(k) in keys
+                }
+            continue
+
+        def value(j):
+            return record[j] if j < len(record) else ""
+
+        row = {k: value(j) for k, j in fields.items()}
+        row.update({k: value(j) for k, j in extra.items()})
+        total_chars += sum(len(v) for v in row.values())
+        require(total_chars <= 3_000_000, "size")
+        if row.get("currency"):
+            currencies.add(row["currency"].upper())
+        special = row.get("category") in (
+            "Balance",
+            "Holding",
+            "Lot",
+            "Sale",
+            "Installment",
+        )
+        if not special:
+            require(
+                len(row["description"]) <= 160 and len(row.get("id", "")) <= 120,
+                "cells",
+            )
+        if row["date"] or not special:
+            row["date"] = posted(row["date"], options)
+        for key in ("start", "end", "due", "acquired"):
+            if row.get(key):
+                row[key] = posted(row[key], options)
+        for key in ("opening", "closing", "limit", "payment"):
+            if row.get(key):
+                row[key] = decimal_text(amount(row[key], currencies))
+        if "amount" in fields:
+            if row["amount"] or not special:
+                row["amount"] = decimal_text(amount(row["amount"], currencies))
+        else:
+
+            def side(k):
+                v = row.pop(k, "")
+                return 0 if v in ("", "-") else amount(v, currencies)
+
+            debit, credit = side("debit"), side("credit")
+            require(not (debit and credit) and credit >= 0, "amount")
+            row["amount"] = decimal_text(credit - abs(debit))
+        require(special or (row["description"] and row["amount"] != "0.00"), "layout")
+        rows.append(row)
+        require(len(rows) <= 10000, "size")
+    require(fields and rows, "columns")
+    currency = currency_for(currencies, options)
+    buf = io.StringIO()
+    writer = csv.DictWriter(buf, fieldnames=list(dict(rows[0], currency=currency)))
+    writer.writeheader()
+    for row in rows:
+        writer.writerow(dict(row, currency=currency))
+    return statement(buf.getvalue().encode(), {})
+
+
+PDF_NUMBER = re.compile(
+    r"(?<!\S)(?:\(?[+-]?(?:USD|INR|[$₹])? *[+-]?[\d,]+\.\d\d\)?(?: *[CD]R|[-+])?|-)(?=\s|$)",
+    re.I,
+)
+PDF_DATE = re.compile(r"^\s*(" + DATE + r")\s+")
+PDF_LABEL = re.compile(
+    r"\b(debits?|credits?|withdrawals?|deposits?|money out|money in|amount|balance)\b",
+    re.I,
+)
+
+
+def pdf_header(line):
+    keys = {}
+    for m in PDF_LABEL.finditer(line):
+        label = m[0].lower()
+        key = (
+            "debit"
+            if label.startswith(("deb", "with", "money out"))
+            else "credit"
+            if label.startswith(("cre", "dep", "money in"))
+            else label
+        )
+        require(key not in keys, "layout")
+        keys[key] = (m.start() + m.end()) / 2
+    require("amount" in keys or {"debit", "credit"} <= keys.keys())
+    require("amount" not in keys or not ({"credit", "debit"} & keys.keys()))
+    return keys
+
+
+def pdf_row(line, columns, currencies, options):
+    stamp = PDF_DATE.match(line)
+    require(stamp)
+    day = posted(stamp[1], options)
+    numbers = list(PDF_NUMBER.finditer(line, stamp.end()))
+    require(numbers and not line[numbers[-1].end() :].strip())
+    # A date and description must be followed by an unambiguous amount block.
+    for left, right in zip(numbers, numbers[1:]):
+        require(not line[left.end() : right.start()].strip())
+    detail = " ".join(line[stamp.end() : numbers[0].start()].split())
+    require(detail and len(detail) <= 160)
+    require(
+        not re.search(r"\b(?:EUR|GBP|CAD|AUD|JPY|CHF|HKD|SGD)$", detail, re.I), "mixed"
+    )
+    balance = None
+    if "balance" in columns:
+        require(len(numbers) > 1 and list(columns)[-1] == "balance")
+        balance = amount(numbers.pop()[0], currencies)
+    if "amount" in columns:
+        require(len(numbers) == 1)
+        change = amount(numbers[0][0], currencies)
+    else:
+        order = [k for k in columns if k != "balance"]
+        if len(numbers) == 2:
+            values = {
+                k: 0 if m[0].strip() == "-" else amount(m[0], currencies)
+                for k, m in zip(order, numbers)
+            }
+            require(
+                not (values["credit"] and values["debit"]) and values["credit"] >= 0
+            )
+            change = values["credit"] - abs(values["debit"])
+        else:
+            # Blank debit/credit cells are only distinguishable in aligned tables.
+            require(len(numbers) == 1)
+            m = numbers[0]
+            center = m.end() - len(m[0].strip()) / 2
+            gap = abs(columns["debit"] - columns["credit"])
+            nearest = min(order, key=lambda k: abs(center - columns[k]))
+            require(
+                gap >= 8 and abs(center - columns[nearest]) < gap * 0.45, "alignment"
+            )
+            value = amount(m[0], currencies)
+            require(nearest == "debit" or value >= 0, "alignment")
+            change = -abs(value) if nearest == "debit" else value
+    require(change != 0, "amount")
+    return [day, detail, change, "Review", "", ""], balance
+
+
+def pdf_statement(raw, mapping, options):
+    import pypdf
+
+    pdf = pypdf.PdfReader(io.BytesIO(raw))
+    if pdf.is_encrypted:
+        require(pdf.decrypt(options.get("password", "")), "password")
+    require(0 < len(pdf.pages) <= 30, "size")
+    pages = []
+    for page in pdf.pages:
+        text = page.extract_text(
+            extraction_mode="layout", layout_mode_space_vertically=False
+        )
+        require(text.strip(), "scan")
+        require(len(text) <= 250000, "size")
+        pages.append(text)
+    # Also accept an actual CSV table printed to PDF.
+    lines = [x.strip() for text in pages for x in text.splitlines() if x.strip()]
+    if lines[0].count(",") >= 2 and mapping.get("date", "date") in lines[0].split(","):
+        return statement("\n".join(lines).encode(), mapping)
+    currencies = set()
+    rows = []
+    columns = None
+    balances = []
+    info = {}
+    for text in pages:
+        count = len(rows)
+        for line in text.splitlines():
+            if not line.strip():
+                continue
+            require(len(line) <= 4096, "layout")
+            if (
+                re.search(r"\bdate\b", line, re.I)
+                and PDF_LABEL.search(line)
+                and not PDF_DATE.match(line)
+            ):
+                columns = pdf_header(line)
+                currencies.update(re.findall(r"\b(?:INR|USD)\b", line.upper()))
+                continue
+            if re.fullmatch(r"\s*(?:currency\s*[:\-]?\s*)?(USD|INR)\s*", line, re.I):
+                currencies.add(line.strip()[-3:].upper())
+                continue
+            summary = re.fullmatch(
+                r"\s*(opening|beginning|ending|closing) +balance\s*:?\s+(.+?)\s*",
+                line,
+                re.I,
+            )
+            if summary:
+                key = (
+                    "opening"
+                    if summary[1].lower() in ("opening", "beginning")
+                    else "closing"
+                )
+                v = amount(summary[2], currencies)
+                require(info.setdefault(key, v) == v)
+                continue
+            if PDF_DATE.match(line):
+                row, balance = pdf_row(
+                    line, columns or {"amount": 0}, currencies, options
+                )
+                rows.append(row)
+                balances.append(balance)
+                require(len(rows) <= 10000, "size")
+            elif (columns or rows) and (
+                PDF_NUMBER.search(line) or re.match(r"^\s*\d{1,4}[-/.]\d", line)
+            ):
+                require(
+                    re.match(
+                        r"^\s*(?:total\b|totals\b|subtotal\b|balance (?:forward|brought|carried)\b)",
+                        line,
+                        re.I,
+                    )
+                )
+        require(len(rows) > count, "layout")
+    currency = currency_for(currencies, options)
+    for r in rows:
+        r[4] = currency
+    if any(x is not None for x in balances):
+        require(all(x is not None for x in balances), "alignment")
+        forward = all(
+            balances[i - 1] + rows[i][2] == balances[i] for i in range(1, len(rows))
+        )
+        reverse = all(
+            balances[i] + rows[i - 1][2] == balances[i - 1] for i in range(1, len(rows))
+        )
+        require(forward or reverse, "alignment")
+    return dict(rows=rows, info=info, currency=currency)
+
+
+def read_file(raw, mapping, options=None):
+    options = options or {}
+    require(0 < len(raw) <= 2_000_000, "size")
+    if raw.startswith(b"%PDF"):
+        try:
+            return pdf_statement(raw, mapping, options)
+        except ImportProblem:
+            raise
+        except Exception:
+            raise ImportProblem("layout") from None
+    if raw.startswith((b"PK", b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1")):
+        try:
+            return excel(raw, mapping, options)
+        except ImportProblem:
+            raise
+        except Exception:
+            raise ImportProblem("workbook") from None
+    return statement(raw, mapping)
+
+
 if __name__ == "__main__":
     import base64
     import resource
@@ -234,11 +728,7 @@ if __name__ == "__main__":
         resource.setrlimit(resource.RLIMIT_AS, (384 << 20, 384 << 20))
     data = json.load(sys.stdin)
     raw = base64.b64decode(data["file"], validate=True)
-    if raw.startswith(b"%PDF"):
-        import pypdf
-
-        pdf = pypdf.PdfReader(io.BytesIO(raw))
-        if len(pdf.pages) > 10:
-            sys.exit(1)
-        raw = "\n".join(page.extract_text() for page in pdf.pages).encode()
-    print(json.dumps(statement(raw, data["mapping"])))
+    try:
+        print(json.dumps(read_file(raw, data["mapping"], data.get("options"))))
+    except ImportProblem as exc:
+        print(json.dumps(dict(problem=str(exc))))
