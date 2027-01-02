@@ -163,10 +163,39 @@ def trust_store():
     )
 
 
-def extractor_worker(sock, release, python, config, home):
+def local_extractor_profile(release, python, port):
+    # Same deny-by-default base. Adds only outbound TCP to the owner's model server on
+    # loopback at the configured port: no ~/.aws, no DNS, no 443, no trust store, no
+    # writes.
+    base = profile(
+        [release / "extractor.py", release / "parser.py", python.parent.parent]
+    )
+    return (
+        base
+        + f"""
+    (allow network-outbound (remote ip "localhost:{int(port)}"))
+    """
+    )
+
+
+def extractor_policy(release, python, config, home):
+    """The sandbox profile for the configured provider."""
+    if config["provider"] == "local":
+        return local_extractor_profile(release, python, local_port(config["endpoint"]))
+    return extractor_profile(release, python, Path(home) / ".aws")
+
+
+def extractor_env(config, home):
+    """The extractor child's whole environment for the configured provider."""
+    if config["provider"] == "local":
+        return {
+            "MM_EXTRACTOR_PROVIDER": "local",
+            "MM_EXTRACTOR_ENDPOINT": config["endpoint"],
+            "MM_EXTRACTOR_MODEL": config["model"],
+        }
     aws = Path(home) / ".aws"
-    policy = extractor_profile(release, python, aws)
     env = {
+        "MM_EXTRACTOR_PROVIDER": "bedrock",
         "HOME": str(home),
         "AWS_CONFIG_FILE": str(aws / "config"),
         "AWS_SHARED_CREDENTIALS_FILE": "/dev/null",
@@ -175,6 +204,14 @@ def extractor_worker(sock, release, python, config, home):
         "MM_EXTRACTOR_URL": config["url"],
         "MM_EXTRACTOR_REGION": config["region"],
     }
+    if "model" in config:
+        env["MM_EXTRACTOR_MODEL"] = config["model"]
+    return env
+
+
+def extractor_worker(sock, release, python, config, home):
+    policy = extractor_policy(release, python, config, home)
+    env = extractor_env(config, home)
     while True:
         try:
             payload = packet(sock, 1_000_000)
@@ -207,8 +244,28 @@ def extractor_worker(sock, release, python, config, home):
             return
 
 
+LOCAL_ENDPOINT = r"http://127\.0\.0\.1:([1-9][0-9]{3,4})/v1/?"
+APP_PORTS = {8742, 18742}  # the app's own (real, test) ports
+
+
+def local_port(endpoint):
+    """The loopback port of a valid local endpoint, else None."""
+    import re
+
+    match = isinstance(endpoint, str) and re.fullmatch(LOCAL_ENDPOINT, endpoint)
+    port = int(match.group(1)) if match else 0
+    return port if 1024 <= port <= 65535 and port not in APP_PORTS else None
+
+
 def extractor_config(path):
-    """Owner-only JSON {"url", "region", "profile"}; absent means the feature is off."""
+    """Owner-only JSON choosing the AI provider; absent means the feature is off.
+
+    Exactly one shape is accepted (any other key set is rejected):
+      legacy  {"url", "region", "profile"}                       -> provider "bedrock"
+      bedrock {"provider": "bedrock", "url", "region", "profile"[, "model"]}
+      local   {"provider": "local", "endpoint", "model"}
+    The returned dict always has "provider". Errors never echo values.
+    """
     import re
     import stat
 
@@ -224,7 +281,33 @@ def extractor_config(path):
         "extractor.json must be a regular owner-only file",
     )
     config = json.loads(path.read_text())
-    check(isinstance(config, dict) and set(config) == {"url", "region", "profile"})
+    invalid = "Invalid extractor.json"
+    check(isinstance(config, dict), invalid)
+    if set(config) == {"url", "region", "profile"}:
+        config = dict(config, provider="bedrock")
+    keys = set(config)
+    if config.get("provider") == "local":
+        check(
+            keys == {"provider", "endpoint", "model"}
+            and local_port(config["endpoint"]) is not None
+            and isinstance(config["model"], str)
+            and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}", config["model"]),
+            invalid,
+        )
+        return config
+    check(
+        config.get("provider") == "bedrock"
+        and keys - {"model"} == {"provider", "url", "region", "profile"},
+        invalid,
+    )
+    check(
+        "model" not in config
+        or isinstance(config["model"], str)
+        and re.fullmatch(
+            r"(anthropic|openai)\.[a-z0-9][a-z0-9.:-]{2,80}", config["model"]
+        ),
+        invalid,
+    )
     region = config["region"]
     check(
         isinstance(region, str)
@@ -238,6 +321,6 @@ def extractor_config(path):
         )
         and isinstance(config["profile"], str)
         and re.fullmatch(r"[A-Za-z0-9_.-]{1,64}", config["profile"]),
-        "Invalid extractor.json",
+        invalid,
     )
     return config
