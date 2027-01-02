@@ -13,7 +13,7 @@ docs/overview.md ops/card.mjs ops/mcp-preview.mjs tests/mcp.mjs
 docs/mcp-local.md docs/mcp-security.md docs/api-prompts.md
 ops/nginx.conf ops/bundle.py ops/boundary.py ops/check_mcp.py docs/daily.md
 native/install.py native/upgrade_excel.py native/MoneyMotion.swift controller.py daily_server.py isolation.py storage.py tests/owner.mjs tests/test_daily.py tests/test_statements.py
-extractor.py tests/ai.mjs tests/test_extractor.py tests/fixtures/redaction-vectors.json
+extractor.py tests/ai.mjs tests/test_extractor.py tests/fixtures/redaction-vectors.json native/upgrade_ai.py tests/test_upgrade_ai.py
 vault/bucket.yaml vault/README.md vault/pyproject.toml vault/uv.lock vault/s3.py vault/test_s3.py
 .github/workflows/verify.yml .github/dependabot.yml docs/operations.md docs/progress.md""".split()
     + ["MoneyMotion Demo.command"]

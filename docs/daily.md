@@ -85,7 +85,18 @@ For statements the local readers cannot handle, MoneyMotion can ask Claude on yo
 
 4. Open the app. When a statement cannot be read, choose **Extract with AI**. The result opens as a CSV marked as extracted by AI. Check every date, amount and sign, then confirm as usual.
 
-Installing this release is not a normal `ctl update`: it adds `botocore` to the runtime lock, which `ctl update` refuses, and it changes the supervisor (`controller.py`, `isolation.py`) in `control`. It needs a one-time reviewed upgrade script in the style of `native/upgrade_excel.py` that backs up, installs the locked wheels additively into `runtime-env`, replaces the two supervisor files, and then promotes the release. That script is not written yet.
+Installing this release is not a normal `ctl update`: it adds `botocore` and three small dependencies to the runtime lock, which `ctl update` refuses, and it replaces the supervisor files `controller.py` and `isolation.py`. Use the one-time upgrade, which pins every input by hash, takes a verified backup, installs the four pure-Python wheels offline without replacing any installed package, swaps the supervisor files, and stages and promotes through the new supervisor. Any failure before promotion restores the previous supervisor and removes the added packages.
+
+On a reviewed clean copy, with the MM variable defined above:
+
+    make setup            # caches the locked wheels for the offline install
+    make review-local     # full checks; prints the digest to approve
+    # quit MoneyMotion
+    "$MM/runtime-env/bin/python" -IB native/upgrade_ai.py "$APPROVED" --check
+    "$MM/runtime-env/bin/python" -IB native/upgrade_ai.py "$APPROVED"
+    ctl status
+
+The dry run (`--check`) verifies the previous install, the kit and the wheels and changes nothing. The upgrade refuses any install whose supervisor or lock does not match the known previous versions. `ctl rollback` returns to the previous release; the new supervisor and the added libraries stay and run it unchanged. Only then create `extractor.json` as in step 3.
 
 ## Original Mac installation upgrade
 
