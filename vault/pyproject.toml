@@ -4,4 +4,4 @@ version="1.0.0"
 requires-python=">=3.12,<3.13"
 dependencies=["boto3>=1.40,<2"]
 [dependency-groups]
-dev=["pytest","moto[s3]>=5,<6"]
+dev=["pytest","moto[s3]>=5.2.7,<6"]
