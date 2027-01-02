@@ -2088,6 +2088,8 @@ const importHints: Record<string, string> = {
     "Some account numbers could not be masked, so nothing was sent. Use the bank’s Excel or CSV export.",
   aiConfig:
     "AI extraction is not set up correctly on this Mac. Check extractor.json.",
+  aiLocal:
+    "The local model server isn’t reachable, so nothing was extracted. Start it on this Mac, then try AI extraction again.",
   aiFailed:
     "AI extraction didn’t return usable transactions. Try again or use the bank’s Excel or CSV export.",
 };
@@ -2098,6 +2100,7 @@ const aiRetry = [
   "alignment",
   "workbook",
   "aiLogin",
+  "aiLocal",
   "aiFailed",
 ];
 function encode(f: File) {
