@@ -5,8 +5,9 @@ Run with the installed interpreter in isolated mode, from a reviewed kit, app cl
     "$MM/runtime-env/bin/python" -IB native/upgrade_ai.py "$APPROVED" --check   # dry run
     "$MM/runtime-env/bin/python" -IB native/upgrade_ai.py "$APPROVED"
 
-It adds four pure-Python wheels (botocore and its dependencies) to runtime-env without
-replacing any installed package, replaces the supervisor files controller.py and
+It adds four pure-Python wheels (botocore and its dependencies), fetched by the exact URL
+and SHA-256 recorded in the reviewed uv.lock, to runtime-env without replacing any
+installed package, replaces the supervisor files controller.py and
 isolation.py, then stages and promotes the approved release with the new supervisor.
 Every input is pinned by SHA-256. A verified snapshot is taken first. Any failure before
 promotion restores the previous supervisor files and removes the added packages.
@@ -66,9 +67,9 @@ def requirements(lock):
         wheels = packages[name].get("wheels", [])
         if len(wheels) != 1 or not wheels[0]["url"].endswith("-py3-none-any.whl"):
             raise RuntimeError(f"Expected one pure-Python wheel for {name}")
-        lines.append(
-            f"{name}=={packages[name]['version']} --hash={wheels[0]['hash']}\n"
-        )
+        # Exact wheel URL and SHA-256 from the reviewed lock: no index resolution,
+        # so a freshly set-up kit works, and any byte change is refused.
+        lines.append(f"{name} @ {wheels[0]['url']} --hash={wheels[0]['hash']}\n")
     return "".join(lines), {n: packages[n]["version"] for n in ADDITIONS}
 
 
@@ -86,13 +87,18 @@ def stage_wheels(uv, lock, temp):
     staging = temp / "additions"
     subprocess.run(
         [
-            uv, "pip", "install", "--offline", "--no-deps", "--no-build",
+            uv, "pip", "install", "--no-deps", "--no-build",
             "--require-hashes", "--link-mode", "copy", "--python-version", "3.12",
             "--target", str(staging), "-r", str(req),
         ],
         cwd=temp,
         check=True,
-        env={k: os.environ[k] for k in ("HOME", "PATH") if k in os.environ},
+        # Minimal environment; keep a custom uv cache location if one is set.
+        env={
+            k: os.environ[k]
+            for k in ("HOME", "PATH", "UV_CACHE_DIR")
+            if k in os.environ
+        },
     )  # fmt: skip
     expected = expected_entries(versions)
     found = {

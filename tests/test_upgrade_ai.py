@@ -30,8 +30,13 @@ def test_after_pins_match_this_kit():
 def test_requirements_are_the_four_hash_pinned_pure_wheels():
     text, versions = u.requirements((SRC / "uv.lock").read_bytes())
     lines = text.splitlines()
-    assert [line.split("==")[0] for line in lines] == sorted(u.ADDITIONS)
-    assert all(" --hash=sha256:" in line for line in lines)
+    assert [line.split(" @ ")[0] for line in lines] == sorted(u.ADDITIONS)
+    assert all(
+        " @ https://files.pythonhosted.org/" in line
+        and line.split(" --hash=")[0].endswith("-py3-none-any.whl")
+        and " --hash=sha256:" in line
+        for line in lines
+    )
     assert u.expected_entries(versions) >= {
         "botocore",
         "dateutil",

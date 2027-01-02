@@ -85,11 +85,11 @@ For statements the local readers cannot handle, MoneyMotion can ask Claude on yo
 
 4. Open the app. When a statement cannot be read, choose **Extract with AI**. The result opens as a CSV marked as extracted by AI. Check every date, amount and sign, then confirm as usual.
 
-Installing this release is not a normal `ctl update`: it adds `botocore` and three small dependencies to the runtime lock, which `ctl update` refuses, and it replaces the supervisor files `controller.py` and `isolation.py`. Use the one-time upgrade, which pins every input by hash, takes a verified backup, installs the four pure-Python wheels offline without replacing any installed package, swaps the supervisor files, and stages and promotes through the new supervisor. Any failure before promotion restores the previous supervisor and removes the added packages.
+Installing this release is not a normal `ctl update`: it adds `botocore` and three small dependencies to the runtime lock, which `ctl update` refuses, and it replaces the supervisor files `controller.py` and `isolation.py`. Use the one-time upgrade, which pins every input by hash, takes a verified backup, installs the four pure-Python wheels by the exact URL and SHA-256 in the reviewed lock, without replacing any installed package, swaps the supervisor files, and stages and promotes through the new supervisor. Any failure before promotion restores the previous supervisor and removes the added packages.
 
 On a reviewed clean copy, with the MM variable defined above:
 
-    make setup            # caches the locked wheels for the offline install
+    make setup            # locked development environment
     make review-local     # full checks; prints the digest to approve
     # quit MoneyMotion
     "$MM/runtime-env/bin/python" -IB native/upgrade_ai.py "$APPROVED" --check
