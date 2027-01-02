@@ -309,7 +309,10 @@ def write_config(path, body, mode=0o600):
 def test_extractor_config(tmp_path):
     good = {"url": URL, "region": "us-east-1", "profile": "moneymotion-extractor"}
     assert isolation.extractor_config(tmp_path / "missing.json") is None
-    assert isolation.extractor_config(write_config(tmp_path / "a.json", good)) == good
+    # Legacy files stay valid and mean the Bedrock Lambda with its default model.
+    assert isolation.extractor_config(write_config(tmp_path / "a.json", good)) == dict(
+        good, provider="bedrock"
+    )
     for bad in (
         dict(good, url="https://example.com/"),
         dict(good, region="eu-west-1"),
@@ -331,7 +334,10 @@ def test_extractor_sandbox_boundary(tmp_path):
         (release / name).write_bytes((ROOT / name).read_bytes())
     (aws / "config").write_text("[profile mm]\n")
     (data / "ledger.db").write_text("ledger")
-    policy = isolation.extractor_profile(release, Path(sys.executable), aws)
+    legacy = {"url": URL, "region": "us-east-1", "profile": "mm"}
+    config = isolation.extractor_config(write_config(tmp_path / "x.json", legacy))
+    policy = isolation.extractor_policy(release, Path(sys.executable), config, tmp_path)
+    assert policy == isolation.extractor_profile(release, Path(sys.executable), aws)
     code = """
 import socket,sys
 release,aws,data,port=sys.argv[1:5]
