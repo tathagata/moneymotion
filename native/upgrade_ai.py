@@ -31,11 +31,13 @@ BEFORE = {
     "controller.py": "45d71db8579ba348dc25d3f438510b14feb8e24416ebe8463dad081f9b930921",
     "isolation.py": "ad81ec49354c1f31e224fdde3bc8de5f1b18f753b627067064d5d49dbcbd6c1c",
 }
+# The current kit. Installs that already ran this upgrade get later supervisor changes
+# from native/upgrade_models.py instead.
 AFTER = {
     "uv.lock": "a92d62418c7ee1516e2fec14db6374a94afe668e2da1e7ee3baeb2c0628840be",
     "pyproject.toml": "37874f60ec3877457f35d19fd15fbe6aabdc58809bcd9980a1a8a395b4add34b",
     "controller.py": "d75c57e86165f8a1777d37406e473b4124ffeeb78d361aa97add8f5057f3d0be",
-    "isolation.py": "6ce06fadcb1ab5320f690a2a06170971a337aba8b3e6a960de00f9033b944ee7",
+    "isolation.py": "687c9200a36a4331774b83fbc5882bb2161d995a11808672a9ebac6ee4503dc1",
 }
 # Distribution name -> top-level import package it installs.
 ADDITIONS = {
