@@ -5,7 +5,7 @@
     "@types/react": "^19.3.4",
     "@types/react-dom": "^19.3.0",
     "esbuild": "^0.28.2",
-    "lucide-react": "^1.96.0",
+    "lucide-react": "^1.97.0",
     "playwright": "^1.65.0",
     "prettier": "^3.10.3",
     "react": "^19.3.1",
