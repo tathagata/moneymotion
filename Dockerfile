@@ -6,13 +6,13 @@ COPY web/app.tsx web/app.css web/index.html web/
 RUN node_modules/.bin/esbuild web/app.tsx --bundle --minify --legal-comments=none --outdir=dist
 
 FROM ghcr.io/astral-sh/uv@sha256:63f073253f2826c7776cfd6072c08003422c4ada0ed87c7edc734ad2358f2c7f AS tools
-FROM python:3.12-alpine@sha256:3ed2b2d6f92e4b4fce1ae0ea0e6759f05799626387ec288962e947565ab7d3dc AS deps
+FROM python:3.15-alpine@sha256:13776e2caf0d34b5e76aedb7cec8682d4912b694e2cfda15ec7391124c1d211b AS deps
 COPY --from=tools /uv /usr/local/bin/uv
 WORKDIR /app
 COPY pyproject.toml uv.lock ./
 RUN uv sync --frozen --no-dev --no-install-project --no-build
 
-FROM python:3.12-alpine@sha256:3ed2b2d6f92e4b4fce1ae0ea0e6759f05799626387ec288962e947565ab7d3dc
+FROM python:3.15-alpine@sha256:13776e2caf0d34b5e76aedb7cec8682d4912b694e2cfda15ec7391124c1d211b
 RUN apk add --no-cache --upgrade busybox=1.38.0-r13 ssl_client=1.38.0-r13 sqlite-libs=3.54.1-r2
 WORKDIR /app
 COPY --from=deps /app /app
