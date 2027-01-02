@@ -1,0 +1,90 @@
+{
+ "version": 1,
+ "rules": "cards: 13-19 digits, optional single space/hyphen grouping, Luhn-valid; accounts: contiguous run of >=9 digits; mask keeps last 4 digits, other digits become U+2022",
+ "cases": [
+  {
+   "name": "card_spaced",
+   "input": "Card 4111 1111 1111 1111 paid",
+   "masked": "Card •••• •••• •••• 1111 paid",
+   "unmasked": 1
+  },
+  {
+   "name": "card_dashed",
+   "input": "AMEX 3782-822463-10005 autopay",
+   "masked": "AMEX ••••-••••••-•0005 autopay",
+   "unmasked": 1
+  },
+  {
+   "name": "card_plain",
+   "input": "ref 5555555555554444",
+   "masked": "ref ••••••••••••4444",
+   "unmasked": 1
+  },
+  {
+   "name": "account_12",
+   "input": "Acct 123456789012 transfer",
+   "masked": "Acct ••••••••9012 transfer",
+   "unmasked": 1
+  },
+  {
+   "name": "routing_9",
+   "input": "ACH routing 021000021 credit",
+   "masked": "ACH routing •••••0021 credit",
+   "unmasked": 1
+  },
+  {
+   "name": "iban_like_digits",
+   "input": "IN 9876543210123 NEFT",
+   "masked": "IN •••••••••0123 NEFT",
+   "unmasked": 1
+  },
+  {
+   "name": "date_compact_8",
+   "input": "posted 20260315 ok",
+   "masked": "posted 20260315 ok",
+   "unmasked": 0
+  },
+  {
+   "name": "amount_large",
+   "input": "balance 1234567.89",
+   "masked": "balance 1234567.89",
+   "unmasked": 0
+  },
+  {
+   "name": "phone",
+   "input": "call 555-123-4567",
+   "masked": "call 555-123-4567",
+   "unmasked": 0
+  },
+  {
+   "name": "datetime",
+   "input": "2026-03-15 10:30 ATM",
+   "masked": "2026-03-15 10:30 ATM",
+   "unmasked": 0
+  },
+  {
+   "name": "non_luhn_16_grouped",
+   "input": "ref 1234 5678 9012 3457",
+   "masked": "ref 1234 5678 9012 3457",
+   "unmasked": 0
+  },
+  {
+   "name": "already_masked",
+   "input": "card ending ••••1234",
+   "masked": "card ending ••••1234",
+   "unmasked": 0
+  },
+  {
+   "name": "short_8",
+   "input": "check 12345678",
+   "masked": "check 12345678",
+   "unmasked": 0
+  },
+  {
+   "name": "two_numbers",
+   "input": "from 123456789 to 987654321",
+   "masked": "from •••••6789 to •••••4321",
+   "unmasked": 2
+  }
+ ]
+}

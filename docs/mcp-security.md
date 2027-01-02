@@ -1,0 +1,15 @@
+# MoneyMotion security review
+
+**Disposition — local synthetic evaluation only.** This is a code and configuration review with targeted tests. It does not certify a production installation or verify disk encryption, external clients, backups or every dependency.
+
+| Boundary | Current controls and remaining exposure |
+|---|---|
+| MCP host and model | Explicit --native-demo startup, stdio only. Any enabled host can request every aggregate without browser login. Demo contents may include user edits. Treat results as disclosed to the host, model, plugins and chat history. Never import personal records. |
+| MCP data access | Fixed native path, symlink check, SQLite read-only mode, query-only transaction and demo flag. No private, phone or PostgreSQL selector. The Python process reads household state internally. Strict output schemas limit disclosure to dates, revision, status, numeric fields and predefined labels. Account names, notes, memos, credentials and raw block reasons stay out. A compromised local account can replace code or files. |
+| MCP execution and UI | Fixed executable and argument list, empty child environment, 6-second timeout, 8 KiB output cap, four concurrent workers per process. No application logging or telemetry. The SDK and host still handle transport buffers and diagnostics. The bundled card uses text nodes, inline scripts and styles under a restrictive CSP, no external origins or tool calls. Only use hosts that isolate embedded HTML. |
+| Browser API | Host, scheme, origin, JSON, session and CSRF checks, bounded body and no-store responses. Demo identities can switch freely. Private mode adds TLS, password checks and optional TOTP. Household visibility is broad. State excludes selected keys, so new fields require disclosure review. Local processes can forge HTTP headers. |
+| Files and storage | Reviewed import flow, bounded parser subprocess and append-only corrections. The parser runs with user permissions. Ledger, activation artifacts, statements, chat history, exports and backups have separate lifetimes. Undo does not erase history. Keep state outside sync, restrict OS access and verify encrypted recovery. |
+| Network | Native demo uses loopback and Docker publishes a loopback gateway with synthetic database credentials. Phone demo uses LAN HTTP. Private LAN adds client certificates. Neither LAN mode is required for MCP. Leave them off for local evaluation. |
+| Supply chain | Separate npm locks, ignored generated files and allowlisted source bundle. Review both locks, Python dependencies, image pins, build actions and signed release provenance. Legacy repository history and files remain quarantined. Never distribute the workspace wholesale. |
+
+For an unexpected disclosure disable the host entry, stop the client, review retained sessions and synced copies, and rotate any exposed credentials. See [SECURITY.md](../SECURITY.md) and [operations](operations.md). No private ledger access should be added without explicit per-household authorization, scope enforcement and revocation tests.

@@ -1,0 +1,62 @@
+name: MoneyMotion release checks
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: verify-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  mac:
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          # tests/test_upgrade_ai.py rebuilds the previous supervisor from history.
+          fetch-depth: 0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22'
+      - uses: astral-sh/setup-uv@d0d8abe699bfb85fec6de9f7adb5ae17292296ff
+        with:
+          enable-cache: false
+          version: '0.6.11'
+      - run: make setup
+      - run: node_modules/.bin/playwright install chromium
+      - run: make verify rehearse mcp-build mcp-verify
+      - run: swiftc native/MoneyMotion.swift -o "$RUNNER_TEMP/MoneyMotion"
+  public-image:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Workflow lint
+        run: docker run --rm -v "$PWD:/repo:ro" -w /repo rhysd/actionlint@sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667
+      - name: Redacted history scan
+        run: docker run --rm -v "$PWD:/repo:ro" -w /repo zricethezav/gitleaks@sha256:c00b6bd0aeb3071cbcb79009cb16a60dd9e0a7c60e2be9ab65d25e6bc8abbb7f git --redact --log-opts=--all .
+      - name: Deny local data and unexpected build files
+        run: python3 ops/boundary.py
+      - name: Dependency audit
+        run: |
+          npm audit --audit-level=high --ignore-scripts
+          npm --prefix mcp audit --audit-level=high --ignore-scripts
+      - name: Source and template checks
+        run: |
+          docker run --rm -v "$PWD:/src:ro" aquasec/trivy@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36 fs --scanners vuln,misconfig,secret --exit-code 1 --severity HIGH,CRITICAL /src
+      - name: Build public demo only and inspect final contents
+        run: |
+          docker build --pull -t mm-check .
+          docker run --rm --network none --read-only mm-check .venv/bin/python -I -c 'import pathlib,os; p=pathlib.Path("/app"); assert os.getuid()!=0; assert {f.name for f in p.iterdir()}==set(".venv api.py ledger.py start.py parser.py engine.py family.py instruments.py lots.py market.py schema.sql pyproject.toml uv.lock web dist".split()); assert {f.name for f in (p/"web").iterdir()}=={"index.html"}; assert {f.name for f in (p/"dist").iterdir()}=={"app.css","app.js"}'
+          docker save mm-check -o "$RUNNER_TEMP/public.tar"
+      - name: Image scan and SBOM with licenses
+        run: |
+          docker run --rm -v "$RUNNER_TEMP/public.tar:/public.tar:ro" aquasec/trivy@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36 image --input /public.tar --exit-code 1 --severity HIGH,CRITICAL
+          docker run --rm -v "$RUNNER_TEMP/public.tar:/public.tar:ro" anchore/syft@sha256:1be4f32a53fdf0e20751603b88a26853044648089a017cc5cad7f5778a9fda03 docker-archive:/public.tar -o spdx-json > "$RUNNER_TEMP/sbom.json"
+          jq -e '.packages | length > 0' "$RUNNER_TEMP/sbom.json"
