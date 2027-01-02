@@ -39,15 +39,15 @@ skipped elsewhere; CI runs them on `macos-15`.
 
 ## Layout
 
-| Path                                                                                      | Role                                                                                                                |
-| ----------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
-| `api.py`, `ledger.py`, `engine.py`, `family.py`, `instruments.py`, `lots.py`, `market.py` | server and domain logic                                                                                             |
-| `parser.py`                                                                               | statement readers (CSV/OFX/PDF/Excel) and the AI text mode + masking; runs sandboxed with no ledger access          |
-| `extractor.py`                                                                            | optional AI client; runs in its own sandbox child (reads only itself, `parser.py`, runtime, `~/.aws`; outbound 443) |
-| `controller.py`, `isolation.py`, `storage.py`, `recovery.py`                              | local supervisor: sandboxes, releases, snapshots                                                                    |
-| `native/`                                                                                 | first install, Swift shell, one-time upgrade scripts                                                                |
-| `web/`                                                                                    | UI source; `dist/` is generated                                                                                     |
-| `docs/daily.md`, `SECURITY.md`                                                            | install, release, recovery and the privacy boundary                                                                 |
+| Path                                                                                      | Role                                                                                                                                                   |
+| ----------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `api.py`, `ledger.py`, `engine.py`, `family.py`, `instruments.py`, `lots.py`, `market.py` | server and domain logic                                                                                                                                |
+| `parser.py`                                                                               | statement readers (CSV/OFX/PDF/Excel) and the AI text mode + masking; runs sandboxed with no ledger access                                             |
+| `extractor.py`                                                                            | optional AI client; runs in its own sandbox child (reads only itself, `parser.py`, runtime; Bedrock: `~/.aws`, outbound 443; local: one loopback port) |
+| `controller.py`, `isolation.py`, `storage.py`, `recovery.py`                              | local supervisor: sandboxes, releases, snapshots                                                                                                       |
+| `native/`                                                                                 | first install, Swift shell, one-time upgrade scripts                                                                                                   |
+| `web/`                                                                                    | UI source; `dist/` is generated                                                                                                                        |
+| `docs/daily.md`, `SECURITY.md`                                                            | install, release, recovery and the privacy boundary                                                                                                    |
 
 ## Releases to the installed app
 
@@ -65,12 +65,19 @@ skipped elsewhere; CI runs them on `macos-15`.
 
 ## Optional AI extraction
 
-Off unless an owner-only `extractor.json` exists. PDF/Excel text is masked in the parser
-sandbox (Luhn card numbers, 9+ digit runs), re-checked in `extractor.py`, sent to an
-IAM-authenticated zero-retention Bedrock Lambda maintained in a separate infrastructure
-repository, and returned as CSV through the normal parser and review. The masking rules
-must stay identical to that service's contract: `tests/fixtures/redaction-vectors.json` is
-a copy pinned by SHA-256 in `tests/test_extractor.py`; change both sides together.
+Off unless an owner-only `extractor.json` exists; it picks the provider (see
+`docs/daily.md`). PDF/Excel text is masked in the parser sandbox (Luhn card numbers, 9+
+digit runs), re-checked in `extractor.py`, then sent either to an IAM-authenticated
+zero-retention Bedrock Lambda maintained in a separate infrastructure repository (model
+optional, from the Lambda's allowlist) or to an OpenAI-compatible server on one
+`127.0.0.1` port (`provider: local`, no `~/.aws`, loopback-only sandbox). Both return
+the Lambda's response shape, converted to CSV through the normal parser and review. An
+absent `MM_EXTRACTOR_PROVIDER` means `bedrock`: `extractor.py` ships with normal
+releases and must keep working under the old supervisor. The masking rules must stay
+identical to that service's contract: `tests/fixtures/redaction-vectors.json` is a copy
+pinned by SHA-256 in `tests/test_extractor.py`; change both sides together. For the
+local provider `extractor.py` mirrors the service's system prompt, output schema and
+validation, also pinned by SHA-256; change them only together with the service.
 
 ## UI rules
 

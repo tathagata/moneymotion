@@ -688,21 +688,43 @@ def parse_file(file, mapping, options, mode=None):
     return json.loads(result.stdout)
 
 
-# Optional AI extraction (Bedrock, zero data retention). Off unless configured: the
-# installed supervisor passes MM_EXTRACTOR_FD only when extractor.json exists; local
-# development uses MM_EXTRACTOR_URL/MM_EXTRACTOR_REGION/AWS_PROFILE directly.
+# Optional AI extraction. Off unless configured: the installed supervisor passes
+# MM_EXTRACTOR_FD only when extractor.json exists. Local development sets the child's
+# environment directly: MM_EXTRACTOR_URL/MM_EXTRACTOR_REGION/AWS_PROFILE (and
+# optionally MM_EXTRACTOR_MODEL) for the Bedrock Lambda, or MM_EXTRACTOR_PROVIDER=local
+# with MM_EXTRACTOR_ENDPOINT/MM_EXTRACTOR_MODEL for an OpenAI-compatible server on
+# 127.0.0.1. extractor.py re-validates every value.
 AI_PROBLEMS = {
     "credentials": "aiLogin",
     "unredacted_numbers": "aiMask",
     "config": "aiConfig",
+    "model_not_allowed": "aiConfig",
+    "local_unavailable": "aiLocal",
 }
-AI_ENV = ("MM_EXTRACTOR_URL", "MM_EXTRACTOR_REGION", "AWS_PROFILE", "HOME")
+AI_ENV = (
+    "MM_EXTRACTOR_PROVIDER",
+    "MM_EXTRACTOR_URL",
+    "MM_EXTRACTOR_REGION",
+    "MM_EXTRACTOR_MODEL",
+    "AWS_PROFILE",
+    "HOME",
+)
+# The local provider gets no HOME or AWS variables, as under the supervisor.
+AI_LOCAL_ENV = ("MM_EXTRACTOR_PROVIDER", "MM_EXTRACTOR_ENDPOINT", "MM_EXTRACTOR_MODEL")
+
+
+def local_provider():
+    return os.getenv("MM_EXTRACTOR_PROVIDER") == "local"
 
 
 def extractor_enabled():
     if os.getenv("MM_INSTALLED"):
         return bool(os.getenv("MM_EXTRACTOR_FD"))
-    return not demo and bool(os.getenv("MM_EXTRACTOR_URL"))
+    if demo:
+        return False
+    if local_provider():
+        return bool(os.getenv("MM_EXTRACTOR_ENDPOINT"))
+    return bool(os.getenv("MM_EXTRACTOR_URL"))
 
 
 def remote_extract(text, hints):
@@ -716,7 +738,11 @@ def remote_extract(text, hints):
         text=True,
         stdout=subprocess.PIPE,
         stderr=subprocess.DEVNULL,
-        env={k: os.environ[k] for k in AI_ENV if k in os.environ},
+        env={
+            k: os.environ[k]
+            for k in (AI_LOCAL_ENV if local_provider() else AI_ENV)
+            if k in os.environ
+        },
         timeout=300,
     )
     return (
